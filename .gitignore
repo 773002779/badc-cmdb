@@ -1,0 +1,30 @@
+# build output
+target/
+*.class
+*.jar
+!mvnw.cmd
+
+# node
+node_modules/
+dist/
+.pnpm-store/
+
+# local tooling (downloaded maven, etc.)
+.tools/
+
+# superpowers working dir
+.superpowers/
+
+# acl repair artifacts
+.acl-recovery/
+
+# ide / logs
+.idea/
+.vscode/
+*.log
+*.tmp
+.DS_Store
+
+# env
+.env
+.env.local
