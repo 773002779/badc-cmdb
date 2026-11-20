@@ -13,11 +13,4 @@
   <artifactId>cmdb-common</artifactId>
   <name>cmdb-common</name>
   <description>Error codes, exceptions, paging, audit annotations, tenant context</description>
-
-  <dependencies>
-    <dependency>
-      <groupId>org.springframework.boot</groupId>
-      <artifactId>spring-boot-autoconfigure</artifactId>
-    </dependency>
-  </dependencies>
 </project>

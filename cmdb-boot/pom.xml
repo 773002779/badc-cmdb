@@ -52,6 +52,14 @@
       <artifactId>embedded-postgres</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- embedded-postgres 2.0.7 pulls 14.10.1 binaries transitively; pin the
+         PostgreSQL 16 binaries the production target requires. -->
+    <dependency>
+      <groupId>io.zonky.test.postgres</groupId>
+      <artifactId>embedded-postgres-binaries-windows-amd64</artifactId>
+      <version>${embedded-postgres-binaries.version}</version>
+      <scope>test</scope>
+    </dependency>
     <dependency>
       <groupId>com.tngtech.archunit</groupId>
       <artifactId>archunit-junit5</artifactId>
