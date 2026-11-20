@@ -46,6 +46,45 @@ class ApplicationSmokeTest extends PostgresTestBase {
     }
 
     @Test
+    void flyway_migration_v2_is_applied_with_reference_data() {
+        Integer appliedV2 = jdbc.queryForObject(
+                "select count(*) from flyway_schema_history where version = '2' and success = true",
+                Integer.class);
+        assertThat(appliedV2).isEqualTo(1);
+
+        // 30 CI types and 11 relation types required by the design doc (8.2/8.3).
+        Integer ciTypes = jdbc.queryForObject("""
+                select count(*) from ci_type where code in (
+                  'business_line','system','module','application','service','environment',
+                  'cloud_host','bare_metal','k8s_cluster','k8s_node','k8s_workload','k8s_pod','function',
+                  'vpc','subnet','load_balancer','eip','nat','security_group','dns',
+                  'cloud_disk','object_storage','file_storage',
+                  'rds','redis','mongodb',
+                  'message_queue','api_gateway','certificate','waf')
+                """, Integer.class);
+        assertThat(ciTypes).isEqualTo(30);
+
+        Integer relTypes = jdbc.queryForObject("""
+                select count(*) from rel_type where code in (
+                  'CONTAINS','RUNS_ON','DEPLOYS','CONNECTS_TO','DEPENDS_ON','CALLS',
+                  'MOUNTS','PROTECTED_BY','RESOLVES_TO','BELONGS_TO','SYNCED_FROM')
+                """, Integer.class);
+        assertThat(relTypes).isEqualTo(11);
+
+        Integer podInheritance = jdbc.queryForObject("""
+                select count(*) from ci_type child
+                  join ci_type parent on parent.id = child.parent_id
+                 where child.code = 'k8s_pod' and parent.code = 'k8s_workload'
+                """, Integer.class);
+        assertThat(podInheritance).isEqualTo(1);
+
+        Integer modelVersion = jdbc.queryForObject(
+                "select count(*) from model_version where version = 1 and status = 'published'",
+                Integer.class);
+        assertThat(modelVersion).isEqualTo(1);
+    }
+
+    @Test
     void required_postgres_extensions_are_installed() {
         List<String> extensions = jdbc.queryForList("select extname from pg_extension", String.class);
 

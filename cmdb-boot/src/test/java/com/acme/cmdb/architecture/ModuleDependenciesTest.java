@@ -39,7 +39,16 @@ class ModuleDependenciesTest {
                 .map(javaClass -> javaClass.getPackageName())
                 .collect(Collectors.toSet());
 
-        assertThat(packages).contains(ROOT, "com.acme.cmdb.common.audit");
+        assertThat(packages).contains(
+                ROOT,
+                "com.acme.cmdb.common.audit",
+                "com.acme.cmdb.common.error",
+                "com.acme.cmdb.model.domain",
+                "com.acme.cmdb.model.app",
+                "com.acme.cmdb.model.infra",
+                "com.acme.cmdb.api",
+                "com.acme.cmdb.api.dto",
+                "com.acme.cmdb.test");
     }
 
     @Test
