@@ -301,15 +301,26 @@ class CiWriteServiceTest {
                 .withLockAttrs(List.of("owner_id")));
 
         assertThat(locked.version()).isEqualTo(2L);
-        assertThat(locked.changes()).extracting(CiWriteResult.Change::field).containsExactly("locks");
+        assertThat(locked.changes()).isEmpty();
         assertThat(lockMapper.findAttrCodes(created.ciId())).containsExactly("owner_id");
         assertThat(historyMapper.countByCi(created.ciId())).isEqualTo(2);
         CiHistory lockHistory = historyMapper.findByCi(created.ciId()).get(1);
         assertThat(lockHistory.changeType()).isEqualTo("update");
-        assertThat(lockHistory.before()).containsEntry("lockedAttrs", List.of());
-        assertThat(lockHistory.after()).containsEntry("lockedAttrs", List.of("owner_id"));
-        assertThat(outboxMapper.countByAggregate(created.ciId().toString())).isEqualTo(1);
+        assertThat(lockHistory.before()).containsKeys("id", "typeCode", "name", "status", "attrs")
+                .doesNotContainKey("lockedAttrs");
+        assertThat(((Number) lockHistory.before().get("version")).longValue()).isEqualTo(1L);
+        assertThat(((Number) lockHistory.after().get("version")).longValue()).isEqualTo(2L);
         assertThat(auditSink.byAction("ci.lock")).hasSize(1);
+        assertThat(auditSink.byAction("ci.lock").get(0).afterJson())
+                .contains("\"lockedAttrs\":[\"owner_id\"]");
+
+        // Review N1: a lock-only write bumps the version and emits exactly one
+        // ci.updated event; consumers never see a version without an event.
+        List<OutboxEvent> events = outboxMapper.findByAggregate(created.ciId().toString());
+        assertThat(events).extracting(OutboxEvent::eventType)
+                .containsExactly("ci.created", "ci.updated");
+        assertThat(((Number) events.get(1).payload().get("version")).longValue()).isEqualTo(2L);
+        assertThat((List<?>) events.get(1).payload().get("changes")).isEmpty();
 
         // A collector that read the pre-lock state cannot overwrite the field.
         assertThatThrownBy(() -> service.write(cmd("cloud_api", attrs())
@@ -366,7 +377,8 @@ class CiWriteServiceTest {
         assertThat(open.get(0).candidates()).extracting(Candidate::value)
                 .containsExactly("bob", "alice");
 
-        // The losing observation is not dropped: it is recorded in ci_attr_version.
+        // The losing observation is not dropped: it is recorded in ci_attr_version
+        // with applied=false and must not become the stored-value baseline.
         List<CiAttrVersion> history = attrVersionMapper.findByCi(created.ciId());
         assertThat(history).filteredOn(row -> row.attrCode().equals("conf_owner")).hasSize(2);
         CiAttrVersion observation = history.stream()
@@ -374,6 +386,18 @@ class CiWriteServiceTest {
                 .reduce((first, second) -> second).orElseThrow();
         assertThat(observation.value()).isEqualTo("bob");
         assertThat(observation.source()).isEqualTo("cloud_api");
+        assertThat(observation.applied()).isFalse();
+        assertThat(attrVersionMapper.countAppliedByCiAndAttr(created.ciId(), "conf_owner"))
+                .isEqualTo(1);
+        assertThat(attrVersionMapper.findLatestByCi(created.ciId()).get("conf_owner").value())
+                .isEqualTo("alice");
+
+        // Review N2: a subsequent write of the actually-stored value must not
+        // produce a new conflict (the baseline is the applied row, not bob).
+        CiWriteResult settled = service.write(cmd("agent", attrs("conf_owner", "alice")));
+        assertThat(settled.conflicts()).isEmpty();
+        assertThat(conflictMapper.countByCiAndStatus(created.ciId(), "open")).isEqualTo(1);
+        assertThat(settled.version()).isEqualTo(1L);
 
         assertThat(historyMapper.countByCi(created.ciId())).isEqualTo(1);
         assertThat(outboxMapper.countByAggregate(created.ciId().toString())).isEqualTo(1);
@@ -406,7 +430,15 @@ class CiWriteServiceTest {
         assertThat(conflictMapper.countByCiAndStatus(created.ciId(), "open")).isZero();
         assertThat(ciMapper.findById(created.ciId()).orElseThrow().attrs())
                 .containsEntry("conf_owner", "alice");
-        assertThat(attrVersionMapper.countByCiAndAttr(created.ciId(), "conf_owner")).isEqualTo(1);
+        // Review I1-gap: the overridden observation is recorded with applied=false.
+        assertThat(attrVersionMapper.countByCiAndAttr(created.ciId(), "conf_owner")).isEqualTo(2);
+        assertThat(attrVersionMapper.countAppliedByCiAndAttr(created.ciId(), "conf_owner"))
+                .isEqualTo(1);
+        CiAttrVersion observation = attrVersionMapper.findByCi(created.ciId()).stream()
+                .filter(row -> row.attrCode().equals("conf_owner") && !row.applied())
+                .findFirst().orElseThrow();
+        assertThat(observation.value()).isEqualTo("bob");
+        assertThat(observation.source()).isEqualTo("agent");
     }
 
     // ------------------------------------------------------------------
@@ -450,17 +482,29 @@ class CiWriteServiceTest {
     @Test
     void datetime_attribute_round_trips_and_is_idempotent() {
         // installed_at is agent-authoritative, so the agent source may update it.
-        Instant installedAt = Instant.parse("2026-11-20T10:00:00Z");
         CiWriteResult created = service.write(cmd("agent",
-                attrs("instance_id", "i-1", "installed_at", installedAt)));
+                attrs("instance_id", "i-1", "installed_at", "2026-10-19T13:20:00+00:00")));
 
         Ci ci = ciMapper.findById(created.ciId()).orElseThrow();
-        assertThat(ci.attrs()).containsEntry("installed_at", "2026-11-20T10:00:00Z");
+        // Stored in one canonical form: Instant.toString().
+        assertThat(ci.attrs()).containsEntry("installed_at", "2026-10-19T13:20:00Z");
 
-        CiWriteResult noop = service.write(cmd("agent",
-                attrs("instance_id", "i-1", "installed_at", installedAt)));
-        assertThat(noop.version()).isEqualTo(1L);
-        assertThat(noop.changes()).isEmpty();
+        // Review N6: the same instant expressed as Instant/Z, as OffsetDateTime
+        // with +00:00, and as a zoneless string must all be no-ops.
+        CiWriteResult asInstant = service.write(cmd("agent",
+                attrs("installed_at", Instant.parse("2026-10-19T13:20:00Z"))));
+        assertThat(asInstant.version()).isEqualTo(1L);
+        assertThat(asInstant.changes()).isEmpty();
+
+        CiWriteResult asOffset = service.write(cmd("agent",
+                attrs("installed_at", java.time.OffsetDateTime.parse("2026-10-19T13:20:00+00:00"))));
+        assertThat(asOffset.version()).isEqualTo(1L);
+        assertThat(asOffset.changes()).isEmpty();
+
+        CiWriteResult asZoneless = service.write(cmd("agent",
+                attrs("installed_at", "2026-10-19T13:20:00")));
+        assertThat(asZoneless.version()).isEqualTo(1L);
+        assertThat(asZoneless.changes()).isEmpty();
 
         CiWriteResult updated = service.write(cmd("agent",
                 attrs("installed_at", Instant.parse("2026-11-21T11:30:00Z"))));
@@ -610,9 +654,42 @@ class CiWriteServiceTest {
                 .extracting("code").isEqualTo("CMDB-4001");
     }
 
+    @Test
+    void lock_codes_must_be_core_columns_or_declared_attributes() {
+        CiWriteResult created = service.write(cmd("manual", attrs("instance_id", "i-1")));
+
+        CmdbException typo = catchCmdb(() -> service.write(cmd("manual", attrs())
+                .withLockAttrs(List.of("ownerid"))));
+        assertThat(typo.code()).isEqualTo("CMDB-4001");
+        assertThat(typo.getMessage()).contains("ownerid");
+        assertThat(lockMapper.findAttrCodes(created.ciId())).isEmpty();
+
+        // An inherited attribute of a seeded type is a valid lock code too.
+        CiWriteResult pod = service.write(CiWriteCommand.of("manual", "k8s_pod",
+                "manual:k8s:pod-n8", "pod-1",
+                attrs("pod_uid", "uid-n8", "namespace", "aaa", "kind", "Deployment"))
+                .withLockAttrs(List.of("namespace")));
+        try {
+            assertThat(lockMapper.findAttrCodes(pod.ciId())).containsExactly("namespace");
+        } finally {
+            deleteCi(pod.ciId());
+        }
+    }
+
     // ------------------------------------------------------------------
     // Helpers
     // ------------------------------------------------------------------
+
+    private void deleteCi(UUID ciId) {
+        String key = ciId.toString();
+        jdbc.update("DELETE FROM outbox_event WHERE aggregate_id = ?", key);
+        jdbc.update("DELETE FROM reconcile_conflict WHERE ci_id = CAST(? AS uuid)", key);
+        jdbc.update("DELETE FROM ci_attr_version WHERE ci_id = CAST(? AS uuid)", key);
+        jdbc.update("DELETE FROM ci_history WHERE ci_id = CAST(? AS uuid)", key);
+        jdbc.update("DELETE FROM ci_tag WHERE ci_id = CAST(? AS uuid)", key);
+        jdbc.update("DELETE FROM ci_lock WHERE ci_id = CAST(? AS uuid)", key);
+        jdbc.update("DELETE FROM ci WHERE id = CAST(? AS uuid)", key);
+    }
 
     private static CiWriteCommand cmd(String source, Map<String, Object> attrs) {
         return cmd(source, KEY, attrs);

@@ -43,11 +43,12 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Exercises the real {@code CMDB-4091} race (review I4): two threads write the
- * same {@code (type_id, unique_key)} against PostgreSQL. A barrier inside the
- * mapper makes both pass the existence check before either inserts, so the
- * unique index is what decides - exactly one CI row must exist and exactly one
- * call must fail with {@code CMDB-4091}.
+ * Exercises the real {@code CMDB-4091} race (review I4/N4): two threads write
+ * the same {@code (type_id, unique_key)} against PostgreSQL. A barrier inside
+ * {@code CiMapper.insert} makes both threads complete their existence check
+ * before either insert can proceed, so the unique index is what decides -
+ * exactly one CI row must exist and exactly one call must fail with
+ * {@code CMDB-4091}.
  */
 @ExtendWith(SpringExtension.class)
 @ContextConfiguration(classes = {CoreTestConfig.class, CiWriteRaceTest.RaceConfig.class})
@@ -138,14 +139,20 @@ class CiWriteRaceTest {
         @Bean
         public CiMapper barrierCiMapper(NamedParameterJdbcTemplate jdbc) {
             return new CiMapper(jdbc) {
+                /**
+                 * Review N4: the barrier sits between the existence check (which
+                 * returns null) and the insert, so neither thread can commit
+                 * before the other has checked existence. The outcome is
+                 * deterministic: one insert wins, the other hits the unique index.
+                 */
                 @Override
-                public Optional<Ci> findByTypeIdAndUniqueKey(long typeId, String uniqueKey) {
+                public void insert(Ci ci) {
                     try {
                         BARRIER.await(30, TimeUnit.SECONDS);
                     } catch (Exception e) {
                         throw new IllegalStateException("race barrier failed", e);
                     }
-                    return super.findByTypeIdAndUniqueKey(typeId, uniqueKey);
+                    super.insert(ci);
                 }
             };
         }

@@ -51,6 +51,8 @@ class CiWriteRollbackTest {
     @Autowired
     private CoreFixtures fixtures;
     @Autowired
+    private RecordingAuditSink auditSink;
+    @Autowired
     @Qualifier("failingOutboxMapper")
     private OutboxMapper outboxMapper;
 
@@ -58,6 +60,7 @@ class CiWriteRollbackTest {
     void setUp() {
         fixtures.reset();
         fixtures.ensureHostType();
+        auditSink.clear();
     }
 
     @Test
@@ -78,6 +81,8 @@ class CiWriteRollbackTest {
         assertThat(tagMapper.countByCi(ciId)).isZero();
         assertThat(lockMapper.countByCi(ciId)).isZero();
         assertThat(outboxMapper.countByAggregate(ciId.toString())).isZero();
+        // No phantom audit trail for a write that rolled back (review N5).
+        assertThat(auditSink.entries()).isEmpty();
     }
 
     @Configuration

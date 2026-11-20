@@ -46,6 +46,7 @@ CREATE TABLE ci_attr_version (
   value       JSONB,
   source      VARCHAR(32) NOT NULL,
   confidence  NUMERIC(3,2),
+  applied     BOOLEAN     NOT NULL DEFAULT TRUE,          -- false = observation that lost arbitration
   changed_by  VARCHAR(128),
   changed_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
   request_id  VARCHAR(64)

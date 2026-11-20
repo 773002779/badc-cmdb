@@ -92,8 +92,45 @@ class CiWriteCandidateTest {
         assertThat(attrHistory).hasSize(3);
         assertThat(attrHistory).extracting(CiAttrVersion::source)
                 .containsExactly("agent", "agent", "import");
+        // Review N2: only the creation row is applied; the two observations are not.
+        assertThat(attrHistory).filteredOn(CiAttrVersion::applied).hasSize(1);
+        assertThat(attrVersionMapper.countAppliedByCiAndAttr(created.ciId(), "conf_owner"))
+                .isEqualTo(1);
+        assertThat(attrVersionMapper.findLatestByCi(created.ciId()).get("conf_owner").value())
+                .isEqualTo("alice");
+
+        // Review N2: writing the actually-stored value afterwards must not create
+        // another conflict - the non-applied observation is not the baseline.
+        CiWriteResult settled = service.write(cmd("agent", attrs("instance_id", "i-1",
+                "conf_owner", "alice")));
+        assertThat(settled.conflicts()).isEmpty();
+        assertThat(settled.version()).isEqualTo(1L);
+        assertThat(conflictMapper.countByCiAndStatus(created.ciId(), "open")).isEqualTo(1);
+
         assertThat(historyMapper.countByCi(created.ciId())).isEqualTo(1);
         assertThat(outboxMapper.countByAggregate(created.ciId().toString())).isEqualTo(1);
+    }
+
+    @Test
+    void conflict_on_create_keeps_the_attribute_absent_and_marks_observations() {
+        Instant observedAt = Instant.now();
+
+        CiWriteResult created = service.write(cmd("agent", attrs("instance_id", "i-1")),
+                Map.of("conf_owner", List.of(
+                        new Candidate("agent", "alice", new BigDecimal("0.90"), observedAt),
+                        new Candidate("import", "bob", new BigDecimal("0.90"), observedAt))));
+
+        assertThat(created.created()).isTrue();
+        assertThat(created.conflicts()).containsExactly("conf_owner");
+        assertThat(ciMapper.findById(created.ciId()).orElseThrow().attrs())
+                .doesNotContainKey("conf_owner");
+        assertThat(attrVersionMapper.findLatestByCi(created.ciId()))
+                .doesNotContainKey("conf_owner");
+        List<CiAttrVersion> rows = attrVersionMapper.findByCi(created.ciId()).stream()
+                .filter(row -> row.attrCode().equals("conf_owner")).toList();
+        assertThat(rows).hasSize(2);
+        assertThat(rows).allSatisfy(row -> assertThat(row.applied()).isFalse());
+        assertThat(conflictMapper.findOpenByCi(created.ciId())).hasSize(1);
     }
 
     @Test

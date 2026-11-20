@@ -19,10 +19,11 @@ import java.util.List;
  * @param candidates   every candidate that took part in the arbitration
  *                     (incoming observations first, stored value last) - the
  *                     payload of the conflict row
- * @param observations incoming observations that must be recorded in
- *                     {@code ci_attr_version} even though they did not win; only
- *                     non-empty in the conflict case ("never drop an observation
- *                     silently")
+ * @param observations incoming observations that lost the arbitration and must
+ *                     be persisted to {@code ci_attr_version} with
+ *                     {@code applied=false} (conflict, or an override by the
+ *                     stored authority source); empty when the incoming value
+ *                     was applied or is identical to the stored value
  */
 public record ResolveResult(
         Object value,

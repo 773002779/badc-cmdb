@@ -95,7 +95,8 @@ class AuthorityResolverTest {
         assertThat(result.conflict()).isFalse();
         assertThat(result.value()).isEqualTo("old");
         assertThat(result.source()).isEqualTo("cloud_api");
-        assertThat(result.observations()).isEmpty();
+        // Review I1-gap: the overridden observation is still recorded.
+        assertThat(result.observations()).extracting(Candidate::value).containsExactly("new");
     }
 
     @Test

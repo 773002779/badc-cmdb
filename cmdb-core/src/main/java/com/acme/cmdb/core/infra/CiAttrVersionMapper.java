@@ -17,7 +17,8 @@ import java.util.UUID;
 public class CiAttrVersionMapper {
 
     private static final String COLUMNS =
-            "id, ci_id, attr_code, value, source, confidence, changed_by, changed_at, request_id";
+            "id, ci_id, attr_code, value, source, confidence, applied, changed_by, changed_at, "
+                    + "request_id";
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -28,6 +29,7 @@ public class CiAttrVersionMapper {
             readValue(rs.getString("value")),
             rs.getString("source"),
             rs.getBigDecimal("confidence"),
+            rs.getBoolean("applied"),
             rs.getString("changed_by"),
             CiMapper.readInstant(rs, "changed_at"),
             rs.getString("request_id"));
@@ -45,27 +47,29 @@ public class CiAttrVersionMapper {
                 .addValue("value", CiMapper.writeJson(version.value()))
                 .addValue("source", version.source())
                 .addValue("confidence", version.confidence())
+                .addValue("applied", version.applied())
                 .addValue("changedBy", version.changedBy())
                 .addValue("changedAt", CiMapper.timestamp(version.changedAt()))
                 .addValue("requestId", version.requestId());
 
         jdbc.update("""
-                INSERT INTO ci_attr_version (ci_id, attr_code, value, source, confidence,
+                INSERT INTO ci_attr_version (ci_id, attr_code, value, source, confidence, applied,
                                              changed_by, changed_at, request_id)
                 VALUES (CAST(:ciId AS uuid), :attrCode, CAST(:value AS jsonb), :source,
-                        :confidence, :changedBy, :changedAt, :requestId)
+                        :confidence, :applied, :changedBy, :changedAt, :requestId)
                 """, params);
     }
 
     /**
-     * Latest row per attribute code: the provenance used as the "currently
-     * stored" candidate by the authority resolution.
+     * Latest <em>applied</em> row per attribute code: the provenance used as the
+     * "currently stored" candidate by the authority resolution. Non-applied
+     * observations must never become the baseline (review N2).
      */
     public Map<String, CiAttrVersion> findLatestByCi(UUID ciId) {
         List<CiAttrVersion> rows = jdbc.query("""
                 SELECT DISTINCT ON (attr_code) """ + COLUMNS + """
                   FROM ci_attr_version
-                 WHERE ci_id = CAST(:ciId AS uuid)
+                 WHERE ci_id = CAST(:ciId AS uuid) AND applied = TRUE
                  ORDER BY attr_code, changed_at DESC, id DESC
                 """, Map.of("ciId", ciId.toString()), ROW_MAPPER);
         Map<String, CiAttrVersion> byCode = new java.util.LinkedHashMap<>();
@@ -75,6 +79,7 @@ public class CiAttrVersionMapper {
         return byCode;
     }
 
+    /** Every row, including the non-applied observations (marked by {@code applied=false}). */
     public List<CiAttrVersion> findByCi(UUID ciId) {
         return jdbc.query("SELECT " + COLUMNS + " FROM ci_attr_version "
                         + "WHERE ci_id = CAST(:ciId AS uuid) ORDER BY id",
@@ -95,6 +100,17 @@ public class CiAttrVersionMapper {
         Integer count = jdbc.queryForObject(
                 "SELECT count(*) FROM ci_attr_version "
                         + "WHERE ci_id = CAST(:ciId AS uuid) AND attr_code = :attrCode",
+                params, Integer.class);
+        return count == null ? 0 : count;
+    }
+
+    public int countAppliedByCiAndAttr(UUID ciId, String attrCode) {
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("ciId", ciId.toString())
+                .addValue("attrCode", attrCode);
+        Integer count = jdbc.queryForObject(
+                "SELECT count(*) FROM ci_attr_version WHERE ci_id = CAST(:ciId AS uuid) "
+                        + "AND attr_code = :attrCode AND applied = TRUE",
                 params, Integer.class);
         return count == null ? 0 : count;
     }

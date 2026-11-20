@@ -26,7 +26,8 @@ import java.util.Objects;
  *       ({@code attr_def.authority}) → the incoming value wins, no conflict;</li>
  *   <li>one differing incoming value whose source is <em>not</em> the authority
  *       but the stored value's source is → the stored value is kept, no
- *       conflict;</li>
+ *       conflict, but the overridden observation is still recorded
+ *       ({@code applied=false});</li>
  *   <li>otherwise → <strong>conflict</strong>; the incoming observation is
  *       recorded but the stored value is kept.</li>
  * </ol>
@@ -64,7 +65,7 @@ public class AuthorityResolver {
             all.add(stored);
         }
         if (observations.isEmpty()) {
-            return kept(stored, all);
+            return kept(stored, all, List.of());
         }
         if (distinctValues(observations) > 1) {
             return conflict(all, observations);
@@ -75,13 +76,15 @@ public class AuthorityResolver {
             return applied(observation, all);
         }
         if (Values.sameValue(observation.value(), stored.value())) {
-            return kept(stored, all);
+            return kept(stored, all, List.of());
         }
         if (isAuthority(observation.source(), authority)) {
             return applied(observation, all);
         }
         if (isAuthority(stored.source(), authority)) {
-            return kept(stored, all);
+            // Review I1-gap: the overridden observation is recorded too, as a
+            // non-applied row, so it is never dropped silently.
+            return kept(stored, all, deduplicate(observations));
         }
         return conflict(all, observations);
     }
@@ -91,12 +94,13 @@ public class AuthorityResolver {
                 observation.effectiveConfidence(), false, all, List.of());
     }
 
-    private static ResolveResult kept(Candidate stored, List<Candidate> all) {
+    private static ResolveResult kept(Candidate stored, List<Candidate> all,
+                                     List<Candidate> observations) {
         if (stored == null) {
-            return new ResolveResult(null, null, null, false, all, List.of());
+            return new ResolveResult(null, null, null, false, all, observations);
         }
         return new ResolveResult(stored.value(), stored.source(),
-                stored.effectiveConfidence(), false, all, List.of());
+                stored.effectiveConfidence(), false, all, observations);
     }
 
     private static ResolveResult conflict(List<Candidate> all, List<Candidate> observations) {
