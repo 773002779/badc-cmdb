@@ -16,6 +16,7 @@ import java.util.UUID;
 public record OutboxEvent(
         Long id,
         UUID eventId,
+        String tenantId,
         String aggregateType,
         String aggregateId,
         String eventType,
@@ -31,13 +32,19 @@ public record OutboxEvent(
     public static final String STATUS_PENDING = "pending";
 
     public OutboxEvent {
+        tenantId = tenantId == null ? Ci.DEFAULT_TENANT : tenantId;
         payload = payload == null ? new LinkedHashMap<>() : new LinkedHashMap<>(payload);
         status = status == null ? STATUS_PENDING : status;
     }
 
     public static OutboxEvent ciEvent(UUID ciId, String eventType, Map<String, Object> payload,
                                       Instant createdAt) {
-        return new OutboxEvent(null, UUID.randomUUID(), AGGREGATE_CI, ciId.toString(), eventType,
-                payload, STATUS_PENDING, 0, createdAt, null);
+        return ciEvent(ciId, Ci.DEFAULT_TENANT, eventType, payload, createdAt);
+    }
+
+    public static OutboxEvent ciEvent(UUID ciId, String tenantId, String eventType,
+                                      Map<String, Object> payload, Instant createdAt) {
+        return new OutboxEvent(null, UUID.randomUUID(), tenantId, AGGREGATE_CI, ciId.toString(),
+                eventType, payload, STATUS_PENDING, 0, createdAt, null);
     }
 }

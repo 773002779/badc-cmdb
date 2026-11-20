@@ -20,12 +20,13 @@ import java.util.Map;
 public class OutboxMapper {
 
     private static final String COLUMNS =
-            "id, event_id, aggregate_type, aggregate_id, event_type, payload, status, "
+            "id, event_id, tenant_id, aggregate_type, aggregate_id, event_type, payload, status, "
                     + "retry_count, created_at, sent_at";
 
     private static final RowMapper<OutboxEvent> ROW_MAPPER = (rs, rowNum) -> new OutboxEvent(
             rs.getLong("id"),
             CiMapper.readUuid(rs, "event_id"),
+            rs.getString("tenant_id"),
             rs.getString("aggregate_type"),
             rs.getString("aggregate_id"),
             rs.getString("event_type"),
@@ -44,6 +45,7 @@ public class OutboxMapper {
     public void insert(OutboxEvent event) {
         MapSqlParameterSource params = new MapSqlParameterSource()
                 .addValue("eventId", event.eventId().toString())
+                .addValue("tenantId", event.tenantId())
                 .addValue("aggregateType", event.aggregateType())
                 .addValue("aggregateId", event.aggregateId())
                 .addValue("eventType", event.eventType())
@@ -53,10 +55,10 @@ public class OutboxMapper {
                 .addValue("createdAt", CiMapper.timestamp(event.createdAt()));
 
         jdbc.update("""
-                INSERT INTO outbox_event (event_id, aggregate_type, aggregate_id, event_type,
-                                          payload, status, retry_count, created_at)
-                VALUES (CAST(:eventId AS uuid), :aggregateType, :aggregateId, :eventType,
-                        CAST(:payload AS jsonb), :status, :retryCount, :createdAt)
+                INSERT INTO outbox_event (event_id, tenant_id, aggregate_type, aggregate_id,
+                                          event_type, payload, status, retry_count, created_at)
+                VALUES (CAST(:eventId AS uuid), :tenantId, :aggregateType, :aggregateId,
+                        :eventType, CAST(:payload AS jsonb), :status, :retryCount, :createdAt)
                 """, params);
     }
 

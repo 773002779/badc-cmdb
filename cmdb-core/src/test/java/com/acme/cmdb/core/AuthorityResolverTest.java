@@ -12,9 +12,11 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Unit tests of the authority-resolution algorithm (API design 4.2):
- * authority match first, then confidence, then observation time, then a
- * conflict when the leaders are still tied but disagree.
+ * Unit tests of the revised authority-resolution rules (review round 1, item
+ * I1): more than one distinct incoming value is always a conflict; a single
+ * differing value is overwritten only when its source is the attribute
+ * authority, is kept when the stored source is the authority, and otherwise
+ * becomes a conflict that keeps the stored value.
  */
 class AuthorityResolverTest {
 
@@ -24,24 +26,95 @@ class AuthorityResolverTest {
     private final AuthorityResolver resolver = new AuthorityResolver();
 
     @Test
-    void attribute_authority_beats_higher_confidence() {
-        ResolveResult result = resolver.resolve("spec", List.of(
-                new Candidate("agent", "agent-value", new BigDecimal("0.99"), T2),
-                new Candidate("cloud_api", "cloud-value", new BigDecimal("0.50"), T1)),
-                "cloud_api");
+    void multiple_distinct_incoming_values_are_always_a_conflict() {
+        ResolveResult result = resolver.resolve("conf_owner", List.of(
+                candidate("agent", "alice", "0.80", T1),
+                candidate("import", "bob", "0.99", T2)), null, "manual");
 
-        assertThat(result.conflict()).isFalse();
-        assertThat(result.value()).isEqualTo("cloud-value");
-        assertThat(result.source()).isEqualTo("cloud_api");
-        assertThat(result.confidence()).isEqualByComparingTo("0.50");
+        assertThat(result.conflict()).isTrue();
+        assertThat(result.value()).isNull();
+        assertThat(result.candidates()).hasSize(2);
+        assertThat(result.observations()).hasSize(2);
     }
 
     @Test
-    void highest_confidence_wins_when_no_candidate_matches_the_authority() {
-        ResolveResult result = resolver.resolve("owner_id", List.of(
-                new Candidate("agent", "alice", new BigDecimal("0.90"), T1),
-                new Candidate("import", "bob", new BigDecimal("0.60"), T2)),
-                "manual");
+    void conflict_lists_incoming_observations_and_the_stored_value_last() {
+        ResolveResult result = resolver.resolve("conf_owner", List.of(
+                candidate("agent", "alice", "0.80", T1),
+                candidate("import", "bob", "0.80", T1)),
+                candidate("manual", "carol", "1.00", T1), "manual");
+
+        assertThat(result.conflict()).isTrue();
+        assertThat(result.candidates()).extracting(Candidate::source)
+                .containsExactly("agent", "import", "manual");
+        assertThat(result.candidates()).extracting(Candidate::value)
+                .containsExactly("alice", "bob", "carol");
+    }
+
+    @Test
+    void multiple_observations_with_the_same_value_are_not_a_conflict() {
+        ResolveResult result = resolver.resolve("conf_owner", List.of(
+                candidate("agent", "alice", "0.80", T1),
+                candidate("import", "alice", "0.95", T2)), null, "manual");
+
+        assertThat(result.conflict()).isFalse();
+        assertThat(result.value()).isEqualTo("alice");
+        assertThat(result.source()).isEqualTo("import");
+        assertThat(result.confidence()).isEqualByComparingTo("0.95");
+    }
+
+    @Test
+    void single_incoming_value_matching_the_stored_value_is_no_change() {
+        ResolveResult result = resolver.resolve("conf_owner",
+                List.of(candidate("agent", "alice", "0.90", T2)),
+                candidate("manual", "alice", "1.00", T1), "manual");
+
+        assertThat(result.conflict()).isFalse();
+        assertThat(result.value()).isEqualTo("alice");
+        assertThat(result.observations()).isEmpty();
+    }
+
+    @Test
+    void incoming_value_wins_when_its_source_is_the_authority() {
+        ResolveResult result = resolver.resolve("spec",
+                List.of(candidate("cloud_api", "new", "0.50", T2)),
+                candidate("agent", "old", "0.99", T1), "cloud_api");
+
+        assertThat(result.conflict()).isFalse();
+        assertThat(result.value()).isEqualTo("new");
+        assertThat(result.source()).isEqualTo("cloud_api");
+        assertThat(result.observations()).isEmpty();
+    }
+
+    @Test
+    void stored_value_blocks_incoming_when_the_stored_source_is_the_authority() {
+        ResolveResult result = resolver.resolve("spec",
+                List.of(candidate("agent", "new", "0.99", T2)),
+                candidate("cloud_api", "old", "0.50", T1), "cloud_api");
+
+        assertThat(result.conflict()).isFalse();
+        assertThat(result.value()).isEqualTo("old");
+        assertThat(result.source()).isEqualTo("cloud_api");
+        assertThat(result.observations()).isEmpty();
+    }
+
+    @Test
+    void neither_authority_creates_a_conflict_and_keeps_the_stored_value() {
+        ResolveResult result = resolver.resolve("conf_owner",
+                List.of(candidate("agent", "bob", "0.99", T2)),
+                candidate("import", "alice", "0.80", T1), "manual");
+
+        assertThat(result.conflict()).isTrue();
+        assertThat(result.value()).isNull();
+        assertThat(result.candidates()).extracting(Candidate::value)
+                .containsExactly("bob", "alice");
+        assertThat(result.observations()).extracting(Candidate::value).containsExactly("bob");
+    }
+
+    @Test
+    void single_incoming_value_without_stored_value_is_applied() {
+        ResolveResult result = resolver.resolve("conf_owner",
+                List.of(candidate("agent", "alice", "0.90", T1)), null, "manual");
 
         assertThat(result.conflict()).isFalse();
         assertThat(result.value()).isEqualTo("alice");
@@ -49,92 +122,30 @@ class AuthorityResolverTest {
     }
 
     @Test
-    void newest_observation_wins_when_confidence_is_tied() {
-        ResolveResult result = resolver.resolve("owner_id", List.of(
-                new Candidate("agent", "alice", new BigDecimal("0.80"), T1),
-                new Candidate("import", "bob", new BigDecimal("0.80"), T2)),
-                "manual");
-
-        assertThat(result.conflict()).isFalse();
-        assertThat(result.value()).isEqualTo("bob");
-        assertThat(result.source()).isEqualTo("import");
-    }
-
-    @Test
-    void tied_leaders_with_different_values_report_a_conflict() {
-        ResolveResult result = resolver.resolve("owner_id", List.of(
-                new Candidate("agent", "alice", new BigDecimal("0.80"), T2),
-                new Candidate("import", "bob", new BigDecimal("0.80"), T2)),
-                "manual");
-
-        assertThat(result.conflict()).isTrue();
-        assertThat(result.value()).isNull();
-        assertThat(result.source()).isNull();
-        assertThat(result.candidates()).hasSize(2);
-    }
-
-    @Test
-    void tied_leaders_with_the_same_value_are_not_a_conflict() {
-        ResolveResult result = resolver.resolve("owner_id", List.of(
-                new Candidate("agent", "alice", new BigDecimal("0.80"), T2),
-                new Candidate("import", "alice", new BigDecimal("0.80"), T2)),
-                "manual");
+    void no_incoming_value_keeps_the_stored_value() {
+        ResolveResult result = resolver.resolve("conf_owner", List.of(),
+                candidate("manual", "alice", "1.00", T1), "manual");
 
         assertThat(result.conflict()).isFalse();
         assertThat(result.value()).isEqualTo("alice");
+        assertThat(result.candidates()).hasSize(1);
     }
 
     @Test
-    void authority_matches_are_also_arbitrated_by_confidence_and_time() {
-        ResolveResult result = resolver.resolve("spec", List.of(
-                new Candidate("cloud_api", "older", new BigDecimal("0.70"), T1),
-                new Candidate("cloud_api", "newer", new BigDecimal("0.70"), T2),
-                new Candidate("agent", "ignored", new BigDecimal("0.99"), T2)),
-                "cloud_api");
+    void two_argument_contract_detects_distinct_values() {
+        ResolveResult conflict = resolver.resolve("spec", List.of(
+                candidate("agent", "alice", "0.80", T1),
+                candidate("import", "bob", "0.80", T1)));
+        assertThat(conflict.conflict()).isTrue();
+        assertThat(conflict.observations()).hasSize(2);
 
-        assertThat(result.conflict()).isFalse();
-        assertThat(result.value()).isEqualTo("newer");
-        assertThat(result.source()).isEqualTo("cloud_api");
+        ResolveResult applied = resolver.resolve("spec",
+                List.of(candidate("agent", "alice", "0.80", T1)));
+        assertThat(applied.conflict()).isFalse();
+        assertThat(applied.value()).isEqualTo("alice");
     }
 
-    @Test
-    void two_argument_overload_uses_confidence_without_authority() {
-        ResolveResult result = resolver.resolve("spec", List.of(
-                new Candidate("agent", "agent-value", new BigDecimal("0.99"), T1),
-                new Candidate("cloud_api", "cloud-value", new BigDecimal("0.50"), T2)));
-
-        assertThat(result.conflict()).isFalse();
-        assertThat(result.value()).isEqualTo("agent-value");
-    }
-
-    @Test
-    void empty_candidate_list_resolves_to_nothing() {
-        ResolveResult result = resolver.resolve("spec", List.of(), "cloud_api");
-
-        assertThat(result.conflict()).isFalse();
-        assertThat(result.value()).isNull();
-        assertThat(result.candidates()).isEmpty();
-    }
-
-    @Test
-    void candidate_without_confidence_defaults_to_full_confidence() {
-        ResolveResult result = resolver.resolve("owner_id", List.of(
-                new Candidate("agent", "alice", null, null),
-                new Candidate("import", "bob", new BigDecimal("0.90"), T1)),
-                "manual");
-
-        assertThat(result.value()).isEqualTo("alice");
-        assertThat(result.confidence()).isEqualByComparingTo("1.00");
-    }
-
-    @Test
-    void candidate_without_timestamp_counts_as_the_oldest() {
-        ResolveResult result = resolver.resolve("owner_id", List.of(
-                new Candidate("agent", "alice", new BigDecimal("0.80"), null),
-                new Candidate("import", "bob", new BigDecimal("0.80"), T1)),
-                "manual");
-
-        assertThat(result.value()).isEqualTo("bob");
-        assertThat(result.source()).isEqualTo("import");
+    private static Candidate candidate(String source, Object value, String confidence, Instant at) {
+        return new Candidate(source, value, new BigDecimal(confidence), at);
     }
 }

@@ -80,8 +80,15 @@ public record Ci(
 
     /** Returns a copy with the new mutable state after a real change. */
     public Ci changed(String newName, Map<String, Object> newAttrs, long newVersion, Instant at, String by) {
-        return new Ci(id, tenantId, typeId, newName, uniqueKey, status, env, ownerId, orgUnitId,
-                qualityScore, confidence, source, newAttrs, newVersion, deletedAt, createdAt, at,
-                createdBy, by);
+        return changed(newName, status, env, ownerId, orgUnitId, newAttrs, newVersion, at, by);
+    }
+
+    /** Returns a copy with the new mutable state after a real change, including the core columns. */
+    public Ci changed(String newName, String newStatus, String newEnv, Long newOwnerId,
+                      Long newOrgUnitId, Map<String, Object> newAttrs, long newVersion, Instant at,
+                      String by) {
+        return new Ci(id, tenantId, typeId, newName, uniqueKey, newStatus, newEnv, newOwnerId,
+                newOrgUnitId, qualityScore, confidence, source, newAttrs, newVersion, deletedAt,
+                createdAt, at, createdBy, by);
     }
 }

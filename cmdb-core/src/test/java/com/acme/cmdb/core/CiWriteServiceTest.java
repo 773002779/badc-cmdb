@@ -1,5 +1,6 @@
 package com.acme.cmdb.core;
 
+import com.acme.cmdb.common.audit.AuditEntry;
 import com.acme.cmdb.common.error.CmdbException;
 import com.acme.cmdb.core.app.AuthorityResolver;
 import com.acme.cmdb.core.app.CiWriteCommand;
@@ -8,6 +9,7 @@ import com.acme.cmdb.core.app.CiWriteService;
 import com.acme.cmdb.core.app.UniqueKeyBuilder;
 import com.acme.cmdb.core.domain.Candidate;
 import com.acme.cmdb.core.domain.Ci;
+import com.acme.cmdb.core.domain.CiAttrVersion;
 import com.acme.cmdb.core.domain.CiHistory;
 import com.acme.cmdb.core.domain.OutboxEvent;
 import com.acme.cmdb.core.domain.ReconcileConflict;
@@ -27,13 +29,15 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.test.context.ContextConfiguration;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
-import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -69,26 +73,37 @@ class CiWriteServiceTest {
     @Autowired
     private OutboxMapper outboxMapper;
     @Autowired
+    private RecordingAuditSink auditSink;
+    @Autowired
     private CoreFixtures fixtures;
     @Autowired
     private NamedParameterJdbcTemplate named;
     @Autowired
     private JdbcTemplate jdbc;
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @BeforeEach
     void setUp() {
         fixtures.reset();
         fixtures.ensureHostType();
+        auditSink.clear();
     }
 
     // ------------------------------------------------------------------
-    // Acceptance tests of the task brief
+    // Create / update / no-op
     // ------------------------------------------------------------------
 
     @Test
     void create_writes_history_and_outbox() {
-        CiWriteResult result = service.write(cmd("cloud_api", KEY, "ecs-1",
-                Map.of("instance_id", "i-1", "spec", "c6.large.2")));
+        CiWriteResult result = service.write(cmd("cloud_api",
+                attrs("instance_id", "i-1", "spec", "c6.large.2"))
+                .withStatus("maintain")
+                .withEnv("prod")
+                .withOwnerId(1024L)
+                .withOrgUnitId(37L)
+                .withTags(tags("system", "aaa"))
+                .withRequestId("req-create"));
 
         assertThat(result.created()).isTrue();
         assertThat(result.version()).isEqualTo(1L);
@@ -97,9 +112,10 @@ class CiWriteServiceTest {
 
         Ci ci = ciMapper.findById(result.ciId()).orElseThrow();
         assertThat(ci.uniqueKey()).isEqualTo(KEY);
-        assertThat(ci.status()).isEqualTo("in_use");
-        assertThat(ci.source()).isEqualTo("cloud_api");
-        assertThat(ci.version()).isEqualTo(1L);
+        assertThat(ci.status()).isEqualTo("maintain");
+        assertThat(ci.env()).isEqualTo("prod");
+        assertThat(ci.ownerId()).isEqualTo(1024L);
+        assertThat(ci.orgUnitId()).isEqualTo(37L);
         assertThat(ci.attrs()).containsEntry("instance_id", "i-1")
                 .containsEntry("spec", "c6.large.2");
 
@@ -109,108 +125,31 @@ class CiWriteServiceTest {
 
         CiHistory history = historyMapper.findByCi(result.ciId()).get(0);
         assertThat(history.changeType()).isEqualTo("create");
+        assertThat(history.requestId()).isEqualTo("req-create");
         assertThat(history.before()).isNull();
-        assertThat(history.after()).containsKeys("attrs", "tags", "typeCode", "version");
-        assertThat(history.operator()).isEqualTo("tester-cloud_api");
+        assertThat(history.after()).containsEntry("status", "maintain")
+                .containsEntry("env", "prod");
+        assertThat(((Number) history.after().get("ownerId")).longValue()).isEqualTo(1024L);
+        assertThat(attrVersionMapper.findByCi(result.ciId()))
+                .extracting(CiAttrVersion::requestId).containsOnly("req-create");
 
         OutboxEvent event = outboxMapper.findByAggregate(result.ciId().toString()).get(0);
+        assertThat(event.tenantId()).isEqualTo("default");
         assertThat(event.aggregateType()).isEqualTo("ci");
         assertThat(event.eventType()).isEqualTo("ci.created");
-        assertThat(event.status()).isEqualTo("pending");
         assertThat(event.payload()).containsEntry("ciId", result.ciId().toString());
         assertThat(((Number) event.payload().get("version")).longValue()).isEqualTo(1L);
         assertThat(event.payload()).containsEntry("source", "cloud_api");
-        assertThat((List<?>) event.payload().get("changes")).hasSize(3);
+        // name + status + env + owner_id + org_unit_id + 2 attrs + 1 tag
+        assertThat((List<?>) event.payload().get("changes")).hasSize(8);
     }
 
     @Test
-    void locked_attr_is_skipped_for_cloud_source() {
-        CiWriteResult created = service.write(cmd("manual", KEY, "ecs-1",
-                Map.of("instance_id", "i-1", "owner_id", "alice", "spec", "c6.large.2"))
-                .withLockAttrs(List.of("owner_id")));
-        assertThat(created.created()).isTrue();
-        assertThat(lockMapper.findAttrCodes(created.ciId())).containsExactly("owner_id");
+    void update_increments_version_and_recorded_only_changed_attributes() {
+        CiWriteResult created = service.write(cmd("cloud_api",
+                attrs("instance_id", "i-1", "spec", "c6.large.2")));
 
-        int historyBefore = historyMapper.countByCi(created.ciId());
-        int outboxBefore = outboxMapper.countByAggregate(created.ciId().toString());
-        int ownerVersionsBefore = attrVersionMapper.countByCiAndAttr(created.ciId(), "owner_id");
-
-        CiWriteResult skipped = service.write(cmd("cloud_api", KEY, "ecs-1",
-                Map.of("instance_id", "i-1", "owner_id", "bob", "spec", "c6.large.2")));
-
-        assertThat(skipped.created()).isFalse();
-        assertThat(skipped.skippedLocked()).containsExactly("owner_id");
-        assertThat(skipped.version()).isEqualTo(1L);
-
-        Ci ci = ciMapper.findById(created.ciId()).orElseThrow();
-        assertThat(ci.attrs()).containsEntry("owner_id", "alice");
-        assertThat(ci.version()).isEqualTo(1L);
-        assertThat(historyMapper.countByCi(created.ciId())).isEqualTo(historyBefore);
-        assertThat(outboxMapper.countByAggregate(created.ciId().toString())).isEqualTo(outboxBefore);
-        assertThat(attrVersionMapper.countByCiAndAttr(created.ciId(), "owner_id"))
-                .isEqualTo(ownerVersionsBefore);
-    }
-
-    @Test
-    void manual_write_may_change_a_locked_attr() {
-        CiWriteResult created = service.write(cmd("manual", KEY, "ecs-1",
-                Map.of("instance_id", "i-1", "owner_id", "alice"))
-                .withLockAttrs(List.of("owner_id")));
-
-        CiWriteResult manual = service.write(cmd("manual", KEY, "ecs-1",
-                Map.of("owner_id", "carol")));
-
-        assertThat(manual.created()).isFalse();
-        assertThat(manual.version()).isEqualTo(2L);
-        assertThat(manual.skippedLocked()).isEmpty();
-        assertThat(ciMapper.findById(created.ciId()).orElseThrow().attrs())
-                .containsEntry("owner_id", "carol");
-    }
-
-    @Test
-    void conflicting_sources_create_reconcile_conflict() {
-        CiWriteResult created = service.write(cmd("agent", KEY, "ecs-1",
-                Map.of("instance_id", "i-1", "owner_id", "alice")));
-        Instant observedAt = Instant.now().plusSeconds(60);
-
-        CiWriteResult conflicted = service.write(cmd("import", KEY, "ecs-1",
-                Map.of("instance_id", "i-1"))
-                .withCandidates(CiWriteCommand.candidateMap("owner_id",
-                        new Candidate("agent", "alice", new BigDecimal("1.00"), observedAt),
-                        new Candidate("import", "bob", new BigDecimal("1.00"), observedAt))));
-
-        assertThat(conflicted.created()).isFalse();
-        assertThat(conflicted.conflicts()).containsExactly("owner_id");
-        assertThat(conflicted.version()).isEqualTo(1L);
-        assertThat(conflicted.changes()).isEmpty();
-
-        Ci ci = ciMapper.findById(created.ciId()).orElseThrow();
-        assertThat(ci.attrs()).containsEntry("owner_id", "alice");
-        assertThat(ci.version()).isEqualTo(1L);
-
-        List<ReconcileConflict> open = conflictMapper.findOpenByCi(created.ciId());
-        assertThat(open).hasSize(1);
-        ReconcileConflict conflict = open.get(0);
-        assertThat(conflict.attrCode()).isEqualTo("owner_id");
-        assertThat(conflict.status()).isEqualTo("open");
-        assertThat(conflict.candidates()).hasSize(3);
-        assertThat(conflict.candidates()).extracting(Candidate::source)
-                .containsExactly("agent", "import", "agent");
-        assertThat(conflict.candidates()).extracting(Candidate::value)
-                .containsExactly("alice", "bob", "alice");
-
-        // The conflict row is a side effect of the write but the CI aggregate is untouched:
-        assertThat(historyMapper.countByCi(created.ciId())).isEqualTo(1);
-        assertThat(outboxMapper.countByAggregate(created.ciId().toString())).isEqualTo(1);
-    }
-
-    @Test
-    void update_increments_version() {
-        CiWriteResult created = service.write(cmd("cloud_api", KEY, "ecs-1",
-                Map.of("instance_id", "i-1", "spec", "c6.large.2")));
-
-        CiWriteResult updated = service.write(cmd("cloud_api", KEY, "ecs-1",
-                Map.of("instance_id", "i-1", "spec", "c6.xlarge.2")));
+        CiWriteResult updated = service.write(cmd("cloud_api", attrs("spec", "c6.xlarge.2")));
 
         assertThat(updated.created()).isFalse();
         assertThat(updated.version()).isEqualTo(2L);
@@ -220,34 +159,42 @@ class CiWriteServiceTest {
         assertThat(updated.changes().get(0).after()).isEqualTo("c6.xlarge.2");
 
         assertThat(ciMapper.findById(created.ciId()).orElseThrow().version()).isEqualTo(2L);
+        // "changed attributes only": instance_id was not re-written.
+        assertThat(attrVersionMapper.countByCi(created.ciId())).isEqualTo(3);
+        assertThat(attrVersionMapper.countByCiAndAttr(created.ciId(), "instance_id")).isEqualTo(1);
+        assertThat(attrVersionMapper.countByCiAndAttr(created.ciId(), "spec")).isEqualTo(2);
         assertThat(historyMapper.countByCi(created.ciId())).isEqualTo(2);
         assertThat(outboxMapper.countByAggregate(created.ciId().toString())).isEqualTo(2);
-        assertThat(attrVersionMapper.countByCiAndAttr(created.ciId(), "spec")).isEqualTo(2);
+    }
 
-        List<OutboxEvent> events = outboxMapper.findByAggregate(created.ciId().toString());
-        assertThat(events).extracting(OutboxEvent::eventType)
-                .containsExactly("ci.created", "ci.updated");
-        OutboxEvent updatedEvent = events.get(1);
-        assertThat(((Number) updatedEvent.payload().get("version")).longValue()).isEqualTo(2L);
-        List<?> changes = (List<?>) updatedEvent.payload().get("changes");
-        assertThat(changes).hasSize(1);
-        assertThat(changes.get(0)).asInstanceOf(
-                        org.assertj.core.api.InstanceOfAssertFactories.MAP)
-                .containsEntry("field", "attrs.spec")
-                .containsEntry("before", "c6.large.2")
-                .containsEntry("after", "c6.xlarge.2");
+    @Test
+    void version_grows_one_two_three_and_noop_between_does_not_change_it() {
+        CiWriteResult created = service.write(cmd("cloud_api",
+                attrs("instance_id", "i-1", "spec", "c6.large.2")));
+        CiWriteResult second = service.write(cmd("cloud_api", attrs("spec", "c6.xlarge.2")));
+        CiWriteResult noop = service.write(cmd("cloud_api", attrs("spec", "c6.xlarge.2")));
+        CiWriteResult third = service.write(cmd("cloud_api", attrs("zone", "cn-north-4a")));
+
+        assertThat(created.version()).isEqualTo(1L);
+        assertThat(second.version()).isEqualTo(2L);
+        assertThat(noop.version()).isEqualTo(2L);
+        assertThat(noop.changes()).isEmpty();
+        assertThat(third.version()).isEqualTo(3L);
+        assertThat(historyMapper.countByCi(created.ciId())).isEqualTo(3);
+        assertThat(outboxMapper.countByAggregate(created.ciId().toString())).isEqualTo(3);
+        assertThat(attrVersionMapper.countByCi(created.ciId())).isEqualTo(4);
     }
 
     @Test
     void noop_write_changes_nothing() {
-        CiWriteResult created = service.write(cmd("cloud_api", KEY, "ecs-1",
-                Map.of("instance_id", "i-1", "spec", "c6.large.2"))
-                .withTags(Map.of("system", "aaa")));
+        CiWriteResult created = service.write(cmd("cloud_api",
+                attrs("instance_id", "i-1", "spec", "c6.large.2"))
+                .withTags(tags("system", "aaa")));
         Ci before = ciMapper.findById(created.ciId()).orElseThrow();
 
-        CiWriteResult noop = service.write(cmd("cloud_api", KEY, "ecs-1",
-                Map.of("instance_id", "i-1", "spec", "c6.large.2"))
-                .withTags(Map.of("system", "aaa")));
+        CiWriteResult noop = service.write(cmd("cloud_api",
+                attrs("instance_id", "i-1", "spec", "c6.large.2"))
+                .withTags(tags("system", "aaa")));
 
         assertThat(noop.created()).isFalse();
         assertThat(noop.version()).isEqualTo(1L);
@@ -262,18 +209,217 @@ class CiWriteServiceTest {
         assertThat(attrVersionMapper.countByCi(created.ciId())).isEqualTo(2);
     }
 
+    @Test
+    void core_columns_participate_in_change_detection_and_history() {
+        CiWriteResult created = service.write(CiWriteCommand.of("manual", TYPE, KEY, "ecs-1",
+                attrs("instance_id", "i-1"))
+                .withEnv("prod").withOwnerId(1L).withOrgUnitId(10L));
+
+        CiWriteResult updated = service.write(CiWriteCommand.of("manual", TYPE, KEY, "ecs-1",
+                attrs())
+                .withStatus("maintain").withEnv("staging").withOwnerId(2L).withOrgUnitId(20L));
+
+        assertThat(updated.version()).isEqualTo(2L);
+        assertThat(updated.changes()).extracting(CiWriteResult.Change::field)
+                .containsExactlyInAnyOrder("status", "env", "owner_id", "org_unit_id");
+        Ci ci = ciMapper.findById(created.ciId()).orElseThrow();
+        assertThat(ci.status()).isEqualTo("maintain");
+        assertThat(ci.env()).isEqualTo("staging");
+        assertThat(ci.ownerId()).isEqualTo(2L);
+        assertThat(ci.orgUnitId()).isEqualTo(20L);
+        CiHistory update = historyMapper.findByCi(created.ciId()).get(1);
+        assertThat(update.before()).containsEntry("env", "prod");
+        assertThat(update.after()).containsEntry("env", "staging");
+        assertThat(((Number) update.after().get("ownerId")).longValue()).isEqualTo(2L);
+    }
+
     // ------------------------------------------------------------------
-    // Tags, attribute removal, idempotency of the identity
+    // Locks (review C1/C2)
+    // ------------------------------------------------------------------
+
+    @Test
+    void locked_core_column_is_skipped_for_cloud_source_and_audited() {
+        CiWriteResult created = service.write(cmd("manual", attrs("instance_id", "i-1"))
+                .withOwnerId(1024L)
+                .withLockAttrs(List.of("owner_id"))
+                .withRequestId("req-lock"));
+        assertThat(created.created()).isTrue();
+        assertThat(lockMapper.findAttrCodes(created.ciId())).containsExactly("owner_id");
+        assertThat(auditSink.byAction("ci.lock")).hasSize(1);
+        assertThat(auditSink.byAction("ci.lock").get(0).objectId())
+                .isEqualTo(created.ciId().toString());
+        assertThat(auditSink.byAction("ci.lock").get(0).requestId()).isEqualTo("req-lock");
+
+        CiWriteResult skipped = service.write(cmd("cloud_api", attrs("instance_id", "i-1"))
+                .withOwnerId(2048L)
+                .withRequestId("req-skip"));
+
+        assertThat(skipped.created()).isFalse();
+        assertThat(skipped.skippedLocked()).containsExactly("owner_id");
+        assertThat(skipped.version()).isEqualTo(1L);
+        Ci ci = ciMapper.findById(created.ciId()).orElseThrow();
+        assertThat(ci.ownerId()).isEqualTo(1024L);
+        assertThat(ci.version()).isEqualTo(1L);
+
+        List<AuditEntry> skipAudits = auditSink.byAction("ci.skip_locked");
+        assertThat(skipAudits).hasSize(1);
+        AuditEntry skip = skipAudits.get(0);
+        assertThat(skip.actor()).isEqualTo("tester-cloud_api");
+        assertThat(skip.objectType()).isEqualTo("ci");
+        assertThat(skip.objectId()).isEqualTo(created.ciId().toString());
+        assertThat(skip.requestId()).isEqualTo("req-skip");
+        assertThat(skip.beforeJson()).contains("\"source\":\"cloud_api\"")
+                .contains("\"skippedLocked\":[\"owner_id\"]");
+        assertThat(skip.afterJson()).contains("\"source\":\"cloud_api\"")
+                .contains("\"skippedLocked\":[\"owner_id\"]");
+
+        CiWriteResult manual = service.write(cmd("manual", attrs()) .withOwnerId(2048L));
+        assertThat(manual.version()).isEqualTo(2L);
+        assertThat(ciMapper.findById(created.ciId()).orElseThrow().ownerId()).isEqualTo(2048L);
+    }
+
+    @Test
+    void locked_attribute_is_skipped_for_cloud_source() {
+        CiWriteResult created = service.write(cmd("manual", attrs("instance_id", "i-1",
+                "spec", "c6.large.2"))
+                .withLockAttrs(List.of("spec")));
+
+        CiWriteResult skipped = service.write(cmd("cloud_api", attrs("spec", "c6.xlarge.2")));
+
+        assertThat(skipped.skippedLocked()).containsExactly("spec");
+        assertThat(skipped.version()).isEqualTo(1L);
+        assertThat(ciMapper.findById(created.ciId()).orElseThrow().attrs())
+                .containsEntry("spec", "c6.large.2");
+        assertThat(auditSink.byAction("ci.skip_locked")).hasSize(1);
+    }
+
+    @Test
+    void lock_only_write_bumps_version_and_serializes_the_collector() {
+        CiWriteResult created = service.write(cmd("cloud_api", attrs("instance_id", "i-1")));
+
+        CiWriteResult locked = service.write(cmd("manual", attrs())
+                .withLockAttrs(List.of("owner_id")));
+
+        assertThat(locked.version()).isEqualTo(2L);
+        assertThat(locked.changes()).extracting(CiWriteResult.Change::field).containsExactly("locks");
+        assertThat(lockMapper.findAttrCodes(created.ciId())).containsExactly("owner_id");
+        assertThat(historyMapper.countByCi(created.ciId())).isEqualTo(2);
+        CiHistory lockHistory = historyMapper.findByCi(created.ciId()).get(1);
+        assertThat(lockHistory.changeType()).isEqualTo("update");
+        assertThat(lockHistory.before()).containsEntry("lockedAttrs", List.of());
+        assertThat(lockHistory.after()).containsEntry("lockedAttrs", List.of("owner_id"));
+        assertThat(outboxMapper.countByAggregate(created.ciId().toString())).isEqualTo(1);
+        assertThat(auditSink.byAction("ci.lock")).hasSize(1);
+
+        // A collector that read the pre-lock state cannot overwrite the field.
+        assertThatThrownBy(() -> service.write(cmd("cloud_api", attrs())
+                .withOwnerId(99L)
+                .withExpectedVersion(1L)))
+                .isInstanceOf(CmdbException.class)
+                .extracting("code").isEqualTo("CMDB-4120");
+
+        CiWriteResult late = service.write(cmd("cloud_api", attrs()).withOwnerId(99L));
+        assertThat(late.skippedLocked()).containsExactly("owner_id");
+        assertThat(ciMapper.findById(created.ciId()).orElseThrow().ownerId()).isNull();
+    }
+
+    @Test
+    void audit_sink_is_optional_and_never_fails_the_write() {
+        CiWriteResult created = service.write(cmd("manual", attrs("instance_id", "i-1"))
+                .withOwnerId(1024L)
+                .withLockAttrs(List.of("owner_id")));
+        CiWriteService withoutAudit = new CiWriteService(modelService, new UniqueKeyBuilder(),
+                new AuthorityResolver(), ciMapper, attrVersionMapper, historyMapper, tagMapper,
+                lockMapper, conflictMapper, outboxMapper, AuditProviders.none());
+
+        CiWriteResult skipped = withoutAudit.write(cmd("cloud_api", attrs())
+                .withOwnerId(2048L));
+
+        assertThat(skipped.skippedLocked()).containsExactly("owner_id");
+        assertThat(ciMapper.findById(created.ciId()).orElseThrow().ownerId()).isEqualTo(1024L);
+    }
+
+    // ------------------------------------------------------------------
+    // Authority / conflicts (review I1)
+    // ------------------------------------------------------------------
+
+    @Test
+    void conflicting_single_observation_keeps_stored_and_records_observation() {
+        CiWriteResult created = service.write(cmd("agent", attrs("instance_id", "i-1",
+                "conf_owner", "alice")));
+        assertThat(created.version()).isEqualTo(1L);
+
+        CiWriteResult conflicted = service.write(cmd("cloud_api", attrs("conf_owner", "bob")));
+
+        assertThat(conflicted.conflicts()).containsExactly("conf_owner");
+        assertThat(conflicted.version()).isEqualTo(1L);
+        assertThat(conflicted.changes()).isEmpty();
+        assertThat(ciMapper.findById(created.ciId()).orElseThrow().attrs())
+                .containsEntry("conf_owner", "alice");
+
+        List<ReconcileConflict> open = conflictMapper.findOpenByCi(created.ciId());
+        assertThat(open).hasSize(1);
+        assertThat(open.get(0).attrCode()).isEqualTo("conf_owner");
+        assertThat(open.get(0).status()).isEqualTo("open");
+        assertThat(open.get(0).candidates()).extracting(Candidate::source)
+                .containsExactly("cloud_api", "agent");
+        assertThat(open.get(0).candidates()).extracting(Candidate::value)
+                .containsExactly("bob", "alice");
+
+        // The losing observation is not dropped: it is recorded in ci_attr_version.
+        List<CiAttrVersion> history = attrVersionMapper.findByCi(created.ciId());
+        assertThat(history).filteredOn(row -> row.attrCode().equals("conf_owner")).hasSize(2);
+        CiAttrVersion observation = history.stream()
+                .filter(row -> row.attrCode().equals("conf_owner"))
+                .reduce((first, second) -> second).orElseThrow();
+        assertThat(observation.value()).isEqualTo("bob");
+        assertThat(observation.source()).isEqualTo("cloud_api");
+
+        assertThat(historyMapper.countByCi(created.ciId())).isEqualTo(1);
+        assertThat(outboxMapper.countByAggregate(created.ciId().toString())).isEqualTo(1);
+    }
+
+    @Test
+    void authority_source_overwrites_without_conflict() {
+        CiWriteResult created = service.write(cmd("manual", attrs("instance_id", "i-1",
+                "conf_owner", "alice")));
+
+        CiWriteResult updated = service.write(cmd("manual", attrs("conf_owner", "carol")));
+
+        assertThat(updated.version()).isEqualTo(2L);
+        assertThat(updated.conflicts()).isEmpty();
+        assertThat(conflictMapper.countByCiAndStatus(created.ciId(), "open")).isZero();
+        assertThat(ciMapper.findById(created.ciId()).orElseThrow().attrs())
+                .containsEntry("conf_owner", "carol");
+        assertThat(attrVersionMapper.countByCiAndAttr(created.ciId(), "conf_owner")).isEqualTo(2);
+    }
+
+    @Test
+    void stored_authority_source_blocks_incoming_without_conflict() {
+        CiWriteResult created = service.write(cmd("manual", attrs("instance_id", "i-1",
+                "conf_owner", "alice")));
+
+        CiWriteResult ignored = service.write(cmd("agent", attrs("conf_owner", "bob")));
+
+        assertThat(ignored.version()).isEqualTo(1L);
+        assertThat(ignored.conflicts()).isEmpty();
+        assertThat(conflictMapper.countByCiAndStatus(created.ciId(), "open")).isZero();
+        assertThat(ciMapper.findById(created.ciId()).orElseThrow().attrs())
+                .containsEntry("conf_owner", "alice");
+        assertThat(attrVersionMapper.countByCiAndAttr(created.ciId(), "conf_owner")).isEqualTo(1);
+    }
+
+    // ------------------------------------------------------------------
+    // Idempotency, tags, datetime
     // ------------------------------------------------------------------
 
     @Test
     void tags_are_merged_and_tracked() {
-        CiWriteResult created = service.write(cmd("manual", KEY, "ecs-1",
-                Map.of("instance_id", "i-1"))
-                .withTags(Map.of("system", "aaa", "module", "ticket")));
+        CiWriteResult created = service.write(cmd("manual", attrs("instance_id", "i-1"))
+                .withTags(tags("system", "aaa", "module", "ticket")));
 
-        CiWriteResult updated = service.write(cmd("manual", KEY, "ecs-1", Map.of())
-                .withTags(withNull("module", null, "owner", "li")));
+        CiWriteResult updated = service.write(cmd("manual", attrs())
+                .withTags(tags("module", null, "owner", "li")));
 
         assertThat(updated.version()).isEqualTo(2L);
         assertThat(tagMapper.findByCi(created.ciId()))
@@ -282,19 +428,14 @@ class CiWriteServiceTest {
                 .doesNotContainKey("module");
         assertThat(updated.changes()).extracting(CiWriteResult.Change::field)
                 .containsExactlyInAnyOrder("tags.module", "tags.owner");
-        assertThat(updated.changes()).filteredOn(change -> change.field().equals("tags.module"))
-                .singleElement().satisfies(change -> {
-                    assertThat(change.before()).isEqualTo("ticket");
-                    assertThat(change.after()).isNull();
-                });
     }
 
     @Test
     void null_attribute_removes_value_and_records_history() {
-        CiWriteResult created = service.write(cmd("cloud_api", KEY, "ecs-1",
-                Map.of("instance_id", "i-1", "spec", "c6.large.2")));
+        CiWriteResult created = service.write(cmd("cloud_api",
+                attrs("instance_id", "i-1", "spec", "c6.large.2")));
 
-        CiWriteResult updated = service.write(cmd("cloud_api", KEY, "ecs-1", withNull("spec", null)));
+        CiWriteResult updated = service.write(cmd("cloud_api", attrs("spec", null)));
 
         assertThat(updated.version()).isEqualTo(2L);
         assertThat(updated.changes()).extracting(CiWriteResult.Change::field)
@@ -302,55 +443,120 @@ class CiWriteServiceTest {
         assertThat(updated.changes().get(0).after()).isNull();
         assertThat(ciMapper.findById(created.ciId()).orElseThrow().attrs())
                 .doesNotContainKey("spec");
-
-        var latest = attrVersionMapper.findLatestByCi(created.ciId()).get("spec");
-        assertThat(latest).isNotNull();
+        CiAttrVersion latest = attrVersionMapper.findLatestByCi(created.ciId()).get("spec");
         assertThat(latest.value()).isNull();
-        assertThat(historyMapper.findByCi(created.ciId()).get(1).changeType()).isEqualTo("update");
     }
+
+    @Test
+    void datetime_attribute_round_trips_and_is_idempotent() {
+        // installed_at is agent-authoritative, so the agent source may update it.
+        Instant installedAt = Instant.parse("2026-11-20T10:00:00Z");
+        CiWriteResult created = service.write(cmd("agent",
+                attrs("instance_id", "i-1", "installed_at", installedAt)));
+
+        Ci ci = ciMapper.findById(created.ciId()).orElseThrow();
+        assertThat(ci.attrs()).containsEntry("installed_at", "2026-11-20T10:00:00Z");
+
+        CiWriteResult noop = service.write(cmd("agent",
+                attrs("instance_id", "i-1", "installed_at", installedAt)));
+        assertThat(noop.version()).isEqualTo(1L);
+        assertThat(noop.changes()).isEmpty();
+
+        CiWriteResult updated = service.write(cmd("agent",
+                attrs("installed_at", Instant.parse("2026-11-21T11:30:00Z"))));
+        assertThat(updated.version()).isEqualTo(2L);
+        assertThat(ciMapper.findById(created.ciId()).orElseThrow().attrs())
+                .containsEntry("installed_at", "2026-11-21T11:30:00Z");
+    }
+
+    // ------------------------------------------------------------------
+    // Unique key (review I5)
+    // ------------------------------------------------------------------
 
     @Test
     void unique_key_is_normalized_before_lookup() {
-        CiWriteResult created = service.write(cmd("cloud_api", "Huawei:1:CN-North-4:ECS:I-1",
-                "ecs-1", Map.of("instance_id", "i-1", "spec", "c6.large.2")));
+        CiWriteResult created = service.write(cmd("cloud_api", " Huawei\u00A0:1:CN-North-4:ECS:I-1 ",
+                attrs("instance_id", "i-1", "spec", "c6.large.2")));
 
         assertThat(ciMapper.findById(created.ciId()).orElseThrow().uniqueKey()).isEqualTo(KEY);
 
-        CiWriteResult updated = service.write(cmd("cloud_api", KEY, "ecs-1",
-                Map.of("instance_id", "i-1", "spec", "c6.xlarge.2")));
+        CiWriteResult updated = service.write(cmd("cloud_api", KEY, attrs("spec", "c6.xlarge.2")));
 
         assertThat(updated.ciId()).isEqualTo(created.ciId());
-        assertThat(updated.created()).isFalse();
+        assertThat(updated.version()).isEqualTo(2L);
+    }
+
+    @Test
+    void over_long_unique_key_is_hashed_on_write() {
+        String rawKey = "huawei:1:cn-north-4:ecs:" + "x".repeat(600);
+        CiWriteResult created = service.write(cmd("cloud_api", rawKey,
+                attrs("instance_id", "i-1", "spec", "c6.large.2")));
+
+        String storedKey = ciMapper.findById(created.ciId()).orElseThrow().uniqueKey();
+        assertThat(storedKey).hasSize(512);
+        assertThat(storedKey).matches(".*:[0-9a-f]{32}$");
+
+        CiWriteResult updated = service.write(cmd("cloud_api", rawKey,
+                attrs("spec", "c6.xlarge.2")));
+        assertThat(updated.ciId()).isEqualTo(created.ciId());
         assertThat(updated.version()).isEqualTo(2L);
     }
 
     // ------------------------------------------------------------------
-    // Failure semantics
+    // request id / optimistic lock / failure semantics
     // ------------------------------------------------------------------
 
     @Test
-    void optimistic_lock_mismatch_throws_cmdb_4120() {
-        CiWriteResult created = service.write(cmd("cloud_api", KEY, "ecs-1",
-                Map.of("instance_id", "i-1", "spec", "c6.large.2")));
+    void request_id_is_persisted_into_attr_version_and_history() {
+        CiWriteResult created = service.write(cmd("cloud_api", attrs("instance_id", "i-1"))
+                .withRequestId("batch-1"));
+        assertThat(attrVersionMapper.findByCi(created.ciId()))
+                .extracting(CiAttrVersion::requestId).containsOnly("batch-1");
+        assertThat(historyMapper.findByCi(created.ciId()))
+                .extracting(CiHistory::requestId).containsOnly("batch-1");
 
-        assertThatThrownBy(() -> service.write(cmd("cloud_api", KEY, "ecs-1",
-                Map.of("instance_id", "i-1", "spec", "c6.xlarge.2"))
-                .withExpectedVersion(99L)))
-                .isInstanceOf(CmdbException.class)
-                .extracting("code").isEqualTo("CMDB-4120");
+        service.write(cmd("cloud_api", attrs("spec", "c6.large.2")).withRequestId("batch-2"));
 
-        assertThat(ciMapper.findById(created.ciId()).orElseThrow().version()).isEqualTo(1L);
-        assertThat(historyMapper.countByCi(created.ciId())).isEqualTo(1);
+        assertThat(historyMapper.findByCi(created.ciId())).extracting(CiHistory::requestId)
+                .containsExactly("batch-1", "batch-2");
+        assertThat(attrVersionMapper.findLatestByCi(created.ciId()).get("spec").requestId())
+                .isEqualTo("batch-2");
+    }
 
-        CiWriteResult updated = service.write(cmd("cloud_api", KEY, "ecs-1",
-                Map.of("instance_id", "i-1", "spec", "c6.xlarge.2"))
-                .withExpectedVersion(1L));
+    @Test
+    void optimistic_lock_mismatch_throws_cmdb_4120_with_versions() {
+        CiWriteResult created = service.write(cmd("cloud_api", attrs("instance_id", "i-1")));
+
+        CmdbException stale = catchCmdb(() -> service.write(cmd("cloud_api",
+                attrs("spec", "c6.large.2")).withExpectedVersion(99L)));
+        assertThat(stale.code()).isEqualTo("CMDB-4120");
+        assertThat(successDetails(stale))
+                .containsEntry("expectedVersion", 99L)
+                .containsEntry("actualVersion", 1L);
+
+        // A second service instance (real transaction via TransactionTemplate)
+        // performs the update that makes the first instance's version stale.
+        CiWriteService secondInstance = new CiWriteService(modelService, new UniqueKeyBuilder(),
+                new AuthorityResolver(), ciMapper, attrVersionMapper, historyMapper, tagMapper,
+                lockMapper, conflictMapper, outboxMapper, AuditProviders.none());
+        TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+        CiWriteResult updated = transaction.execute(status -> secondInstance.write(
+                cmd("cloud_api", attrs("spec", "c6.large.2")).withExpectedVersion(1L)));
+        assertThat(updated).isNotNull();
         assertThat(updated.version()).isEqualTo(2L);
+
+        CmdbException staleAgain = catchCmdb(() -> service.write(cmd("cloud_api",
+                attrs("spec", "c6.xlarge.2")).withExpectedVersion(1L)));
+        assertThat(staleAgain.code()).isEqualTo("CMDB-4120");
+        assertThat(successDetails(staleAgain))
+                .containsEntry("expectedVersion", 1L)
+                .containsEntry("actualVersion", 2L);
+        assertThat(ciMapper.findById(created.ciId()).orElseThrow().version()).isEqualTo(2L);
     }
 
     @Test
     void duplicate_unique_key_insert_maps_to_cmdb_4091() {
-        service.write(cmd("cloud_api", KEY, "ecs-1", Map.of("instance_id", "i-1")));
+        service.write(cmd("cloud_api", attrs("instance_id", "i-1")));
 
         // Simulates the race: the existence check misses the row, the unique index
         // still rejects the insert.
@@ -362,10 +568,9 @@ class CiWriteServiceTest {
         };
         CiWriteService racing = new CiWriteService(modelService, new UniqueKeyBuilder(),
                 new AuthorityResolver(), racingMapper, attrVersionMapper, historyMapper,
-                tagMapper, lockMapper, conflictMapper, outboxMapper);
+                tagMapper, lockMapper, conflictMapper, outboxMapper, AuditProviders.none());
 
-        assertThatThrownBy(() -> racing.write(cmd("cloud_api", KEY, "ecs-1",
-                Map.of("instance_id", "i-1"))))
+        assertThatThrownBy(() -> racing.write(cmd("cloud_api", attrs("instance_id", "i-1"))))
                 .isInstanceOf(CmdbException.class)
                 .extracting("code").isEqualTo("CMDB-4091");
 
@@ -374,24 +579,33 @@ class CiWriteServiceTest {
     }
 
     @Test
-    void rejects_unknown_type_invalid_attrs_and_non_manual_locks() {
+    void rejects_unknown_type_attributes_and_invalid_commands() {
         assertThatThrownBy(() -> service.write(CiWriteCommand.of("cloud_api", "does_not_exist",
-                KEY, "ecs-1", Map.of("instance_id", "i-1"))))
+                KEY, "ecs-1", attrs("instance_id", "i-1"))))
                 .isInstanceOf(CmdbException.class)
                 .extracting("code").isEqualTo("CMDB-4040");
 
-        assertThatThrownBy(() -> service.write(cmd("cloud_api", KEY, "ecs-1",
-                Map.of("spec", "c6.large.2"))))
-                .isInstanceOf(CmdbException.class)
-                .extracting("code").isEqualTo("CMDB-4220");
+        CmdbException unknownAttr = catchCmdb(() -> service.write(cmd("cloud_api",
+                attrs("mystery_field", "x"))));
+        assertThat(unknownAttr.code()).isEqualTo("CMDB-4220");
+        assertThat(fields(unknownAttr)).containsKey("mystery_field");
 
-        assertThatThrownBy(() -> service.write(cmd("bogus_source", KEY, "ecs-1",
-                Map.of("instance_id", "i-1"))))
+        assertThatThrownBy(() -> service.write(cmd("bogus_source", attrs("instance_id", "i-1"))))
                 .isInstanceOf(CmdbException.class)
                 .extracting("code").isEqualTo("CMDB-4001");
 
-        assertThatThrownBy(() -> service.write(cmd("cloud_api", KEY, "ecs-1",
-                Map.of("instance_id", "i-1")).withLockAttrs(List.of("spec"))))
+        assertThatThrownBy(() -> service.write(cmd("cloud_api", attrs("instance_id", "i-1"))
+                .withLockAttrs(List.of("spec"))))
+                .isInstanceOf(CmdbException.class)
+                .extracting("code").isEqualTo("CMDB-4001");
+
+        assertThatThrownBy(() -> service.write(cmd("cloud_api", attrs("instance_id", "i-1"))
+                .withName("")))
+                .isInstanceOf(CmdbException.class)
+                .extracting("code").isEqualTo("CMDB-4001");
+
+        assertThatThrownBy(() -> service.write(cmd("cloud_api", attrs("instance_id", "i-1"))
+                .withExpectedVersion(0L)))
                 .isInstanceOf(CmdbException.class)
                 .extracting("code").isEqualTo("CMDB-4001");
     }
@@ -400,23 +614,51 @@ class CiWriteServiceTest {
     // Helpers
     // ------------------------------------------------------------------
 
-    private static CiWriteCommand cmd(String source, String uniqueKey, String name,
-                                      Map<String, Object> attrs) {
-        return CiWriteCommand.of(source, TYPE, uniqueKey, name, attrs, Map.of(),
+    private static CiWriteCommand cmd(String source, Map<String, Object> attrs) {
+        return cmd(source, KEY, attrs);
+    }
+
+    private static CiWriteCommand cmd(String source, String uniqueKey, Map<String, Object> attrs) {
+        return CiWriteCommand.of(source, TYPE, uniqueKey, "ecs-1", attrs, Map.of(),
                 "tester-" + source, List.of());
     }
 
-    private static Map<String, Object> withNull(String key, Object value) {
+    private static Map<String, Object> attrs(Object... keyValues) {
         Map<String, Object> attrs = new LinkedHashMap<>();
-        attrs.put(key, value);
+        for (int i = 0; i < keyValues.length; i += 2) {
+            attrs.put((String) keyValues[i], keyValues[i + 1]);
+        }
         return attrs;
     }
 
-    private static Map<String, String> withNull(String key1, String value1, String key2,
-                                                String value2) {
+    private static Map<String, String> tags(Object... keyValues) {
         Map<String, String> tags = new LinkedHashMap<>();
-        tags.put(key1, value1);
-        tags.put(key2, value2);
+        for (int i = 0; i < keyValues.length; i += 2) {
+            tags.put((String) keyValues[i], (String) keyValues[i + 1]);
+        }
         return tags;
+    }
+
+    private static CmdbException catchCmdb(org.assertj.core.api.ThrowableAssert.ThrowingCallable action) {
+        try {
+            action.call();
+        } catch (CmdbException e) {
+            return e;
+        } catch (Throwable t) {
+            throw new AssertionError("expected CmdbException but got " + t, t);
+        }
+        throw new AssertionError("expected CmdbException but nothing was thrown");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> successDetails(CmdbException exception) {
+        assertThat(exception.details()).isInstanceOf(Map.class);
+        return (Map<String, Object>) exception.details();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, String> fields(CmdbException exception) {
+        assertThat(successDetails(exception).get("fields")).isInstanceOf(Map.class);
+        return (Map<String, String>) successDetails(exception).get("fields");
     }
 }

@@ -1,5 +1,6 @@
 package com.acme.cmdb.core;
 
+import com.acme.cmdb.common.audit.AuditSink;
 import com.acme.cmdb.core.app.AuthorityResolver;
 import com.acme.cmdb.core.app.CiWriteService;
 import com.acme.cmdb.core.app.UniqueKeyBuilder;
@@ -15,6 +16,7 @@ import com.acme.cmdb.model.infra.AttrDefMapper;
 import com.acme.cmdb.model.infra.CiTypeMapper;
 import com.acme.cmdb.model.infra.RelTypeMapper;
 import com.acme.cmdb.test.PostgresTestSupport;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -129,16 +131,22 @@ public class CoreTestConfig {
     }
 
     @Bean
+    public RecordingAuditSink recordingAuditSink() {
+        return new RecordingAuditSink();
+    }
+
+    @Bean
     public CiWriteService ciWriteService(ModelService modelService, UniqueKeyBuilder uniqueKeyBuilder,
                                          AuthorityResolver authorityResolver, CiMapper ciMapper,
                                          CiAttrVersionMapper attrVersionMapper,
                                          CiHistoryMapper historyMapper, CiTagMapper tagMapper,
                                          CiLockMapper lockMapper,
                                          ReconcileConflictMapper conflictMapper,
-                                         OutboxMapper outboxMapper) {
+                                         OutboxMapper outboxMapper,
+                                         ObjectProvider<AuditSink> auditSinks) {
         return new CiWriteService(modelService, uniqueKeyBuilder, authorityResolver, ciMapper,
                 attrVersionMapper, historyMapper, tagMapper, lockMapper, conflictMapper,
-                outboxMapper);
+                outboxMapper, auditSinks);
     }
 
     @Bean

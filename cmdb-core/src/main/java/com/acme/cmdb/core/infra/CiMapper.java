@@ -71,6 +71,18 @@ public class CiMapper {
                 Map.of("id", id.toString()), ROW_MAPPER).stream().findFirst();
     }
 
+    /**
+     * Selects the CI and locks its row with {@code FOR UPDATE} for the rest of
+     * the current transaction. Every write path that mutates a CI (values or
+     * {@code ci_lock} rows) must use this method so a collector and a manual
+     * lock cannot interleave on a stale state (review C1).
+     */
+    public Optional<Ci> findForUpdate(UUID id) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM ci "
+                        + "WHERE id = CAST(:id AS uuid) FOR UPDATE",
+                Map.of("id", id.toString()), ROW_MAPPER).stream().findFirst();
+    }
+
     public Optional<Ci> findByTypeIdAndUniqueKey(long typeId, String uniqueKey) {
         MapSqlParameterSource params = new MapSqlParameterSource()
                 .addValue("typeId", typeId)
@@ -207,14 +219,10 @@ public class CiMapper {
     }
 
     static String writeJson(Object value) {
-        if (value == null) {
-            return null;
-        }
-        try {
-            return JSON.writeValueAsString(value);
-        } catch (JsonProcessingException e) {
-            throw new IllegalArgumentException("Cannot serialize value as JSON: " + value, e);
-        }
+        // Values.toJson converts temporal values (Instant/LocalDate/...) to
+        // ISO-8601 strings before Jackson serializes them (review I2), and is
+        // the single serializer used by every core mapper.
+        return com.acme.cmdb.core.domain.Values.toJson(value);
     }
 
     }

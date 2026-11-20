@@ -34,7 +34,7 @@ public record ReconcileConflict(
 
     public static ReconcileConflict open(UUID ciId, String attrCode, List<Candidate> candidates,
                                          Instant createdAt) {
-        return new ReconcileConflict(UUID.randomUUID(), ciId, attrCode, candidates, STATUS_OPEN,
+        return new ReconcileConflict(UuidV7.generate(), ciId, attrCode, candidates, STATUS_OPEN,
                 null, null, null, createdAt);
     }
 }

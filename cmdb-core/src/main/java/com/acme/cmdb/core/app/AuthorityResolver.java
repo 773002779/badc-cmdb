@@ -6,82 +6,131 @@ import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
- * Field-level authority arbitration (API design 4.2).
+ * Field-level authority arbitration (API design 4.2, revised by review round 1
+ * item I1).
  *
+ * <p>Rules, applied to the incoming observations of one attribute and the
+ * currently stored value:</p>
  * <ol>
- *   <li>candidates whose {@code source} equals the attribute authority
- *       ({@code attr_def.authority}) are preferred;</li>
- *   <li>otherwise the highest confidence wins;</li>
- *   <li>otherwise the newest observation ({@code at}) wins;</li>
- *   <li>when the leading candidates are still tied (same confidence and same
- *       {@code at}) and their values differ, a conflict is reported. The caller
- *       keeps the current value and opens a {@code reconcile_conflict}.</li>
+ *   <li>more than one distinct incoming value → <strong>conflict</strong>; every
+ *       observation and the stored value are listed in the conflict row, the
+ *       stored value is kept;</li>
+ *   <li>one incoming value equal to the stored value → no change, no conflict;</li>
+ *   <li>one differing incoming value whose source is the attribute authority
+ *       ({@code attr_def.authority}) → the incoming value wins, no conflict;</li>
+ *   <li>one differing incoming value whose source is <em>not</em> the authority
+ *       but the stored value's source is → the stored value is kept, no
+ *       conflict;</li>
+ *   <li>otherwise → <strong>conflict</strong>; the incoming observation is
+ *       recorded but the stored value is kept.</li>
  * </ol>
  *
- * <p>Lock handling is intentionally <em>not</em> part of this class: locks are a
- * property of a CI instance ({@code ci_lock.ci_id, attr_code}), so
- * {@link CiWriteService} applies them before calling the resolver.</p>
+ * <p>Lock handling is not part of this class: locks are per
+ * {@code (ci_id, attr_code/core column)} and are applied by
+ * {@link CiWriteService} before the resolver runs.</p>
  */
 @Component
 public class AuthorityResolver {
 
     /**
-     * Arbitration without a meta-model authority. Kept as the public contract of
-     * the implementation plan; the write path uses the three-argument overload
-     * with {@code attr_def.authority}.
+     * Arbitration without a stored baseline and without a meta-model authority.
+     * Kept as the public contract of the implementation plan: multiple distinct
+     * values resolve to a conflict, a single value is returned as is.
      */
     public ResolveResult resolve(String attrCode, List<Candidate> candidates) {
-        return resolve(attrCode, candidates, null);
+        return resolve(attrCode, candidates, null, null);
     }
 
     /**
-     * @param attrCode  attribute code (used for diagnostics only)
-     * @param candidates observations of the same reconciliation round
+     * @param attrCode  attribute code (diagnostics / contract)
+     * @param incoming  observations of this reconciliation round
+     * @param stored    currently stored value as a candidate, {@code null} when
+     *                  the attribute has no value yet
      * @param authority {@code attr_def.authority}; {@code null} when the
      *                  attribute is not declared by the CI type
      */
-    public ResolveResult resolve(String attrCode, List<Candidate> candidates, String authority) {
+    public ResolveResult resolve(String attrCode, List<Candidate> incoming, Candidate stored,
+                                 String authority) {
         Objects.requireNonNull(attrCode, "attrCode");
-        List<Candidate> all = normalize(candidates);
-        if (all.isEmpty()) {
-            return new ResolveResult(null, null, null, false, List.of());
+        List<Candidate> observations = normalize(incoming);
+        List<Candidate> all = new ArrayList<>(observations);
+        if (stored != null) {
+            all.add(stored);
+        }
+        if (observations.isEmpty()) {
+            return kept(stored, all);
+        }
+        if (distinctValues(observations) > 1) {
+            return conflict(all, observations);
         }
 
-        List<Candidate> pool = new ArrayList<>();
-        if (authority != null && !authority.isBlank()) {
-            for (Candidate candidate : all) {
-                if (candidate.source() != null && candidate.source().equalsIgnoreCase(authority)) {
-                    pool.add(candidate);
-                }
-            }
+        Candidate observation = best(observations);
+        if (stored == null) {
+            return applied(observation, all);
         }
-        if (pool.isEmpty()) {
-            pool.addAll(all);
+        if (Values.sameValue(observation.value(), stored.value())) {
+            return kept(stored, all);
         }
+        if (isAuthority(observation.source(), authority)) {
+            return applied(observation, all);
+        }
+        if (isAuthority(stored.source(), authority)) {
+            return kept(stored, all);
+        }
+        return conflict(all, observations);
+    }
 
-        List<Candidate> sorted = new ArrayList<>(pool);
+    private static ResolveResult applied(Candidate observation, List<Candidate> all) {
+        return new ResolveResult(observation.value(), observation.source(),
+                observation.effectiveConfidence(), false, all, List.of());
+    }
+
+    private static ResolveResult kept(Candidate stored, List<Candidate> all) {
+        if (stored == null) {
+            return new ResolveResult(null, null, null, false, all, List.of());
+        }
+        return new ResolveResult(stored.value(), stored.source(),
+                stored.effectiveConfidence(), false, all, List.of());
+    }
+
+    private static ResolveResult conflict(List<Candidate> all, List<Candidate> observations) {
+        return new ResolveResult(null, null, null, true, all, deduplicate(observations));
+    }
+
+    private static boolean isAuthority(String source, String authority) {
+        return authority != null && !authority.isBlank() && source != null
+                && source.equalsIgnoreCase(authority);
+    }
+
+    private static int distinctValues(List<Candidate> candidates) {
+        Map<String, Object> distinct = new LinkedHashMap<>();
+        for (Candidate candidate : candidates) {
+            distinct.putIfAbsent(Values.canonical(candidate.value()), candidate);
+        }
+        return distinct.size();
+    }
+
+    /** Best observation of the same value: highest confidence, then newest. */
+    private static Candidate best(List<Candidate> candidates) {
+        List<Candidate> sorted = new ArrayList<>(candidates);
         sorted.sort(Comparator.comparing(Candidate::effectiveConfidence).reversed()
                 .thenComparing(Candidate::effectiveAt, Comparator.reverseOrder()));
+        return sorted.get(0);
+    }
 
-        Candidate leader = sorted.get(0);
-        List<Candidate> top = new ArrayList<>();
-        for (Candidate candidate : sorted) {
-            if (candidate.effectiveConfidence().compareTo(leader.effectiveConfidence()) == 0
-                    && candidate.effectiveAt().equals(leader.effectiveAt())) {
-                top.add(candidate);
-            }
+    private static List<Candidate> deduplicate(List<Candidate> candidates) {
+        Map<String, Candidate> distinct = new LinkedHashMap<>();
+        for (Candidate candidate : candidates) {
+            String key = Values.canonical(candidate.value()) + "|" + candidate.source();
+            distinct.putIfAbsent(key, candidate);
         }
-
-        if (top.size() > 1 && !sameValue(top)) {
-            // Still tied and disagreeing: do not guess, report the conflict.
-            return new ResolveResult(null, null, null, true, all);
-        }
-        return new ResolveResult(leader.value(), leader.source(), leader.effectiveConfidence(), false,
-                all);
+        return List.copyOf(distinct.values());
     }
 
     private static List<Candidate> normalize(List<Candidate> candidates) {
@@ -95,15 +144,5 @@ public class AuthorityResolver {
             }
         }
         return normalized;
-    }
-
-    private static boolean sameValue(List<Candidate> candidates) {
-        Object first = candidates.get(0).value();
-        for (int i = 1; i < candidates.size(); i++) {
-            if (!Values.sameValue(first, candidates.get(i).value())) {
-                return false;
-            }
-        }
-        return true;
     }
 }

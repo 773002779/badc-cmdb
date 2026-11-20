@@ -107,6 +107,7 @@ CREATE INDEX idx_conflict_ci   ON reconcile_conflict(ci_id);
 CREATE TABLE outbox_event (
   id             BIGSERIAL PRIMARY KEY,
   event_id       UUID        NOT NULL UNIQUE,
+  tenant_id      VARCHAR(32) NOT NULL DEFAULT 'default',
   aggregate_type VARCHAR(32) NOT NULL,                   -- ci/relation/quality/impact
   aggregate_id   VARCHAR(64) NOT NULL,
   event_type     VARCHAR(64) NOT NULL,                   -- ci.updated

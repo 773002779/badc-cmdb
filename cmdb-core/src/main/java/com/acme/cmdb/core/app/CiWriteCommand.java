@@ -1,8 +1,5 @@
 package com.acme.cmdb.core.app;
 
-import com.acme.cmdb.core.domain.Candidate;
-
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -13,30 +10,28 @@ import java.util.Map;
  *
  * <p>The first eight components are the contract of the implementation plan:
  * {@code source, typeCode, uniqueKey, name, attrs, tags, operator, lockAttrs}.
- * Two optional components were added because the write path cannot express them
- * any other way:</p>
+ * The remaining components are the additions requested by review round 1:</p>
  * <ul>
  *   <li>{@code expectedVersion} - the {@code If-Match} version of an update; a
- *       mismatch throws {@code CMDB-4120} (design 8.3 decision, API design 0.1);</li>
- *   <li>{@code candidates} - additional co-observed values per attribute code
- *       (for example cloud API and Agent values of the same reconciliation
- *       round). The authority resolution of design 4.2 operates on a candidate
- *       <em>list</em>, so a conflict ("two candidates still disagree") can only
- *       be reproduced when more than one observation is passed in.</li>
+ *       mismatch throws {@code CMDB-4120};</li>
+ *   <li>{@code status, env, ownerId, orgUnitId} - the CI core columns; they take
+ *       part in change detection, version bumps, history and audit;</li>
+ *   <li>{@code requestId} - the caller/batch id persisted into
+ *       {@code ci_attr_version.request_id} and {@code ci_history.request_id}
+ *       (Task 7 passes its batch id).</li>
  * </ul>
  *
- * <p>{@code attrs} is a merge patch for updates: an attribute whose value is
- * {@code null} is removed. {@code tags} behave the same way: {@code null}
- * removes the tag, any other value upserts it.</p>
+ * <p>Co-observed candidate values are deliberately <strong>not</strong> part of
+ * this record: an HTTP caller must never be able to fabricate another source's
+ * observation. {@link CiWriteService} exposes a package-private overload for
+ * the reconciler/collector layer and the tests.</p>
  *
- * @param source   cloud_api/agent/manual/import/api
- * @param typeCode CI type code known to the meta model
- * @param uniqueKey normalized identity; see {@link UniqueKeyBuilder}
- * @param name     display name (required on create)
- * @param attrs    attribute payload, merged into the existing attributes
- * @param tags     tag payload, merged into the existing tags
- * @param operator human or system actor recorded in history/attr history/locks
- * @param lockAttrs attributes to lock; only a {@code manual} write may lock
+ * <p>{@code attrs} is a merge patch for updates: an attribute whose value is
+ * {@code null} is removed. Only attribute codes declared by the CI type are
+ * accepted (strict mode, {@code CMDB-4220}); {@code tags} behave like a merge
+ * patch as well ({@code null} removes the tag). {@code lockAttrs} accepts both
+ * declared attribute codes and the core column names
+ * ({@code name/status/env/owner_id/org_unit_id}).</p>
  */
 public record CiWriteCommand(
         String source,
@@ -48,28 +43,24 @@ public record CiWriteCommand(
         String operator,
         List<String> lockAttrs,
         Long expectedVersion,
-        Map<String, List<Candidate>> candidates) {
+        String status,
+        String env,
+        Long ownerId,
+        Long orgUnitId,
+        String requestId) {
 
     public CiWriteCommand {
         attrs = attrs == null ? new LinkedHashMap<>() : new LinkedHashMap<>(attrs);
         tags = tags == null ? new LinkedHashMap<>() : new LinkedHashMap<>(tags);
         lockAttrs = lockAttrs == null ? List.of() : List.copyOf(lockAttrs);
-        if (candidates == null) {
-            candidates = Map.of();
-        } else {
-            Map<String, List<Candidate>> copy = new LinkedHashMap<>();
-            candidates.forEach((code, list) ->
-                    copy.put(code, list == null ? List.of() : List.copyOf(list)));
-            candidates = java.util.Collections.unmodifiableMap(copy);
-        }
     }
 
-    /** The eight-component contract, without an optimistic-lock version or extra candidates. */
+    /** The eight-component contract, without the review-round additions. */
     public static CiWriteCommand of(String source, String typeCode, String uniqueKey, String name,
                                     Map<String, Object> attrs, Map<String, String> tags,
                                     String operator, List<String> lockAttrs) {
         return new CiWriteCommand(source, typeCode, uniqueKey, name, attrs, tags, operator,
-                lockAttrs, null, Map.of());
+                lockAttrs, null, null, null, null, null, null);
     }
 
     public static CiWriteCommand of(String source, String typeCode, String uniqueKey, String name,
@@ -79,28 +70,51 @@ public record CiWriteCommand(
 
     public CiWriteCommand withTags(Map<String, String> newTags) {
         return new CiWriteCommand(source, typeCode, uniqueKey, name, attrs, newTags, operator,
-                lockAttrs, expectedVersion, candidates);
+                lockAttrs, expectedVersion, status, env, ownerId, orgUnitId, requestId);
     }
 
     public CiWriteCommand withLockAttrs(List<String> newLockAttrs) {
         return new CiWriteCommand(source, typeCode, uniqueKey, name, attrs, tags, operator,
-                newLockAttrs, expectedVersion, candidates);
+                newLockAttrs, expectedVersion, status, env, ownerId, orgUnitId, requestId);
     }
 
     public CiWriteCommand withExpectedVersion(Long newExpectedVersion) {
         return new CiWriteCommand(source, typeCode, uniqueKey, name, attrs, tags, operator,
-                lockAttrs, newExpectedVersion, candidates);
+                lockAttrs, newExpectedVersion, status, env, ownerId, orgUnitId, requestId);
     }
 
-    public CiWriteCommand withCandidates(Map<String, List<Candidate>> newCandidates) {
+    public CiWriteCommand withName(String newName) {
+        return new CiWriteCommand(source, typeCode, uniqueKey, newName, attrs, tags, operator,
+                lockAttrs, expectedVersion, status, env, ownerId, orgUnitId, requestId);
+    }
+
+    public CiWriteCommand withStatus(String newStatus) {
         return new CiWriteCommand(source, typeCode, uniqueKey, name, attrs, tags, operator,
-                lockAttrs, expectedVersion, newCandidates);
+                lockAttrs, expectedVersion, newStatus, env, ownerId, orgUnitId, requestId);
     }
 
-    /** Convenience for tests/collectors: one candidate for one attribute. */
-    public static Map<String, List<Candidate>> candidateMap(String attrCode, Candidate... values) {
-        Map<String, List<Candidate>> map = new LinkedHashMap<>();
-        map.put(attrCode, new ArrayList<>(List.of(values)));
-        return map;
+    public CiWriteCommand withEnv(String newEnv) {
+        return new CiWriteCommand(source, typeCode, uniqueKey, name, attrs, tags, operator,
+                lockAttrs, expectedVersion, status, newEnv, ownerId, orgUnitId, requestId);
+    }
+
+    public CiWriteCommand withOwnerId(Long newOwnerId) {
+        return new CiWriteCommand(source, typeCode, uniqueKey, name, attrs, tags, operator,
+                lockAttrs, expectedVersion, status, env, newOwnerId, orgUnitId, requestId);
+    }
+
+    public CiWriteCommand withOrgUnitId(Long newOrgUnitId) {
+        return new CiWriteCommand(source, typeCode, uniqueKey, name, attrs, tags, operator,
+                lockAttrs, expectedVersion, status, env, ownerId, newOrgUnitId, requestId);
+    }
+
+    public CiWriteCommand withRequestId(String newRequestId) {
+        return new CiWriteCommand(source, typeCode, uniqueKey, name, attrs, tags, operator,
+                lockAttrs, expectedVersion, status, env, ownerId, orgUnitId, newRequestId);
+    }
+
+    public CiWriteCommand withAttrs(Map<String, Object> newAttrs) {
+        return new CiWriteCommand(source, typeCode, uniqueKey, name, newAttrs, tags, operator,
+                lockAttrs, expectedVersion, status, env, ownerId, orgUnitId, requestId);
     }
 }

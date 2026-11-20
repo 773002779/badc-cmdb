@@ -4,18 +4,45 @@ import com.acme.cmdb.common.error.CmdbException;
 import com.acme.cmdb.core.app.UniqueKeyBuilder;
 import org.junit.jupiter.api.Test;
 
+import java.text.Normalizer;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** Unit tests of the identity format (API design 4.1). */
+/** Unit tests of the identity format (API design 4.1, review round 1 item I5). */
 class UniqueKeyBuilderTest {
 
     private final UniqueKeyBuilder builder = new UniqueKeyBuilder();
 
     @Test
-    void builds_a_lowercased_trimmed_cloud_key() {
+    void builds_a_lowercased_stripped_cloud_key() {
         assertThat(builder.buildUniqueKey(" Huawei ", " ACC-1 ", " CN-North-4 ", " ECS ", " I-1 "))
                 .isEqualTo("huawei:acc-1:cn-north-4:ecs:i-1");
+    }
+
+    @Test
+    void strips_all_unicode_whitespace_including_nbsp_and_ideographic_space() {
+        String nbsp = "\u00A0";
+        String ideographic = "\u3000";
+
+        assertThat(builder.buildUniqueKey("Hua" + nbsp + "wei", "acc" + ideographic + "1",
+                "cn" + nbsp + "north-4", "ecs", "i" + ideographic + "1"))
+                .isEqualTo("huawei:acc1:cnnorth-4:ecs:i1");
+
+        assertThat(builder.normalize(nbsp + "Huawei" + ideographic + ":1:CN-North-4:ECS:I-1" + nbsp))
+                .isEqualTo("huawei:1:cn-north-4:ecs:i-1");
+    }
+
+    @Test
+    void nfc_and_nfd_forms_produce_the_same_identity() {
+        String nfc = Normalizer.normalize("café", Normalizer.Form.NFC);
+        String nfd = Normalizer.normalize("café", Normalizer.Form.NFD);
+        assertThat(nfc).isNotEqualTo(nfd);
+
+        String fromNfc = builder.buildUniqueKey(nfc, "1", "eu-west-1", "ecs", "i-1");
+        String fromNfd = builder.buildUniqueKey(nfd, "1", "eu-west-1", "ecs", "i-1");
+
+        assertThat(fromNfd).isEqualTo(fromNfc);
     }
 
     @Test
@@ -27,6 +54,21 @@ class UniqueKeyBuilderTest {
                 .isInstanceOf(CmdbException.class)
                 .extracting("code").isEqualTo("CMDB-4001");
         assertThatThrownBy(() -> builder.buildUniqueKey("huawei", "acc", "cn-north-4", "ecs", " "))
+                .isInstanceOf(CmdbException.class)
+                .extracting("code").isEqualTo("CMDB-4001");
+    }
+
+    @Test
+    void rejects_ip_and_address_type_segments() {
+        assertThatThrownBy(() -> builder.buildUniqueKey("huawei", "1", "cn-north-4", "ip",
+                "10.20.30.40"))
+                .isInstanceOf(CmdbException.class)
+                .extracting("code").isEqualTo("CMDB-4001");
+        assertThatThrownBy(() -> builder.buildUniqueKey("huawei", "1", "cn-north-4", "address",
+                "10.20.30.40"))
+                .isInstanceOf(CmdbException.class)
+                .extracting("code").isEqualTo("CMDB-4001");
+        assertThatThrownBy(() -> builder.normalize("huawei:1:cn-north-4:ip:10.20.30.40"))
                 .isInstanceOf(CmdbException.class)
                 .extracting("code").isEqualTo("CMDB-4001");
     }
@@ -47,7 +89,20 @@ class UniqueKeyBuilderTest {
     }
 
     @Test
-    void normalize_trims_lowercases_and_shortens_supplied_keys() {
+    void truncation_happens_on_a_code_point_boundary() {
+        String resourceId = "😀".repeat(600);
+
+        String key = builder.buildUniqueKey("huawei", "account-1", "cn-north-4", "ecs", resourceId);
+
+        assertThat(key.codePointCount(0, key.length())).isEqualTo(UniqueKeyBuilder.MAX_LENGTH);
+        assertThat(key).matches(".*:[0-9a-f]{32}$");
+        String prefix = key.substring(0, key.length() - 33);
+        assertThat(prefix.codePointCount(0, prefix.length())).isEqualTo(479);
+        assertThat(Character.isHighSurrogate(prefix.charAt(prefix.length() - 1))).isFalse();
+    }
+
+    @Test
+    void normalize_trims_strips_lowercases_and_shortens_supplied_keys() {
         assertThat(builder.normalize("  Huawei:1:CN-North-4:ECS:I-1  "))
                 .isEqualTo("huawei:1:cn-north-4:ecs:i-1");
 

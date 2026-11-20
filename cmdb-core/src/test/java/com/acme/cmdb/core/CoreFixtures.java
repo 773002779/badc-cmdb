@@ -12,12 +12,12 @@ import java.util.List;
  * Test fixtures of the write-service tests: one dedicated CI type
  * ({@code t3_host}) and a hard reset between tests.
  *
- * <p>The type carries a {@code cloud_api}-authoritative attribute
- * ({@code instance_id}/{@code spec}), a {@code manual}-authoritative attribute
- * ({@code owner_id}, used for locks and conflicts) and an enum
- * ({@code status}). The seeded {@code cloud_host} type has no
- * {@code manual}-authority attribute, which is why the tests declare their own
- * type instead of reusing the V2 seed.</p>
+ * <p>Attributes: {@code instance_id}/{@code spec}/{@code zone} are
+ * {@code cloud_api}-authoritative, {@code conf_owner} is
+ * {@code manual}-authoritative (used for the authority/conflict tests) and
+ * {@code installed_at} is a {@code datetime} attribute (review I2). The core
+ * columns {@code status/env/owner_id/org_unit_id} are set through the command,
+ * not through attributes (review round 1).</p>
  */
 public class CoreFixtures {
 
@@ -56,18 +56,10 @@ public class CoreFixtures {
                                 null, false, "cloud_api", true, 10, null),
                         new AttrDefCmd("spec", "规格", "string", false, List.of(), null,
                                 null, false, "cloud_api", false, 20, null),
-                        new AttrDefCmd("status", "状态", "enum", false,
-                                List.of("running", "stopped", "error"), null, null, false,
-                                "cloud_api", true, 30, null),
-                        AttrDefCmd.optionalString("owner_id", "负责人"))));
-    }
-
-    public long hostTypeId() {
-        Long id = jdbc.queryForObject("SELECT id FROM ci_type WHERE code = ?", Long.class,
-                TYPE_CODE);
-        if (id == null) {
-            throw new IllegalStateException("test CI type " + TYPE_CODE + " does not exist");
-        }
-        return id;
+                        new AttrDefCmd("zone", "可用区", "string", false, List.of(), null,
+                                null, false, "cloud_api", false, 30, null),
+                        AttrDefCmd.optionalString("conf_owner", "冲突测试负责人"),
+                        new AttrDefCmd("installed_at", "安装时间", "datetime", false, List.of(), null,
+                                null, false, "agent", false, 40, null))));
     }
 }

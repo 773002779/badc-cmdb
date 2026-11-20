@@ -124,13 +124,6 @@ public class ReconcileConflictMapper {
     }
 
     private static String writeJson(Object value) {
-        if (value == null) {
-            return null;
-        }
-        try {
-            return JSON.writeValueAsString(value);
-        } catch (JsonProcessingException e) {
-            throw new IllegalArgumentException("Cannot serialize candidates as JSON", e);
-        }
+        return com.acme.cmdb.core.domain.Values.toJson(value);
     }
 }
