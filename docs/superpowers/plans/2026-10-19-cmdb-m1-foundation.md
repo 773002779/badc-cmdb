@@ -112,7 +112,7 @@ git commit -m "feat: bootstrap multi-module spring boot skeleton"
 ### Task 2: 元模型与校验
 
 **Files:**
-- Create: `cmdb-boot/src/main/resources/db/migration/V2__model.sql`
+- Create: `cmdb-db/src/main/resources/db/migration/V2__model.sql`
 - Create: `cmdb-model/src/main/java/com/acme/cmdb/model/domain/CiType.java`、`AttrDef.java`、`RelType.java`
 - Create: `cmdb-model/src/main/java/com/acme/cmdb/model/app/ModelService.java`
 - Create: `cmdb-model/src/main/java/com/acme/cmdb/model/infra/{CiTypeMapper,AttrDefMapper,RelTypeMapper}.java`
@@ -155,7 +155,7 @@ git commit -m "feat: bootstrap multi-module spring boot skeleton"
 ### Task 3: CI 写入服务（唯一键、权威源、历史、outbox）
 
 **Files:**
-- Create: `cmdb-boot/src/main/resources/db/migration/V3__ci.sql`
+- Create: `cmdb-db/src/main/resources/db/migration/V3__ci.sql`
 - Create: `cmdb-core/src/main/java/com/acme/cmdb/core/domain/{Ci,CiAttrVersion,CiHistory}.java`
 - Create: `cmdb-core/src/main/java/com/acme/cmdb/core/app/{CiWriteService,UniqueKeyBuilder,AuthorityResolver}.java`
 - Create: `cmdb-core/src/main/java/com/acme/cmdb/core/infra/{CiMapper,CiHistoryMapper,OutboxMapper}.java`
@@ -230,7 +230,7 @@ git commit -m "feat: bootstrap multi-module spring boot skeleton"
 ### Task 5: 关系写入与图投影
 
 **Files:**
-- Create: `cmdb-boot/src/main/resources/db/migration/V4__relation.sql`
+- Create: `cmdb-db/src/main/resources/db/migration/V4__relation.sql`
 - Create: `cmdb-core/src/main/java/com/acme/cmdb/core/app/RelationService.java`
 - Create: `cmdb-graph/src/main/java/com/acme/cmdb/graph/{GraphProjector,GraphRepository}.java`
 - Create: `cmdb-graph/src/main/java/com/acme/cmdb/graph/impact/OutboxConsumer.java`
@@ -297,7 +297,7 @@ git commit -m "feat: bootstrap multi-module spring boot skeleton"
 ### Task 7: 采集框架（任务、调度、SPI、对账）
 
 **Files:**
-- Create: `cmdb-boot/src/main/resources/db/migration/V5__discovery.sql`
+- Create: `cmdb-db/src/main/resources/db/migration/V5__discovery.sql`
 - Create: `cmdb-discovery/src/main/java/com/acme/cmdb/discovery/spi/{CloudConnector,CollectContext,RawResource}.java`
 - Create: `cmdb-discovery/src/main/java/com/acme/cmdb/discovery/app/{CollectService,CollectScheduler,ReconcileService}.java`
 - Create: `cmdb-discovery/src/main/java/com/acme/cmdb/discovery/infra/{CloudAccountMapper,CollectTaskMapper,CollectRunMapper,ResourceMapMapper}.java`
@@ -391,7 +391,7 @@ git commit -m "feat: bootstrap multi-module spring boot skeleton"
 ### Task 10: 最小 RBAC、审计与 Inventory
 
 **Files:**
-- Create: `cmdb-boot/src/main/resources/db/migration/V6__security.sql`
+- Create: `cmdb-db/src/main/resources/db/migration/V6__security.sql`
 - Create: `cmdb-security/src/main/java/com/acme/cmdb/security/{PermissionEvaluator,AuditAspect,AuditWriter}.java`
 - Create: `cmdb-openapi/src/main/java/com/acme/cmdb/api/InventoryController.java`
 - Create: `cmdb-openapi/src/main/java/com/acme/cmdb/api/AuditController.java`
