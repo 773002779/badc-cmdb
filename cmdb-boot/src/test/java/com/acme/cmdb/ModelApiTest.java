@@ -51,6 +51,19 @@ class ModelApiTest extends PostgresTestBase {
     }
 
     @Test
+    void lists_ci_types() {
+        ResponseEntity<List> response = rest.getForEntity("/api/v1/models/types", List.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        List<Map<String, Object>> types = ciTypes(response);
+        assertThat(types).extracting(type -> type.get("code"))
+                .contains("business_line", "cloud_host", "k8s_pod", "waf");
+        // The collection view intentionally omits attribute payloads.
+        assertThat(types).allSatisfy(
+                type -> assertThat((List<?>) type.get("attrs")).isEmpty());
+    }
+
+    @Test
     void duplicate_type_code_returns_409() {
         rest.postForEntity("/api/v1/models/types", ciTypeBody("api_host"), Map.class);
 
@@ -202,6 +215,13 @@ class ModelApiTest extends PostgresTestBase {
         List<Map<String, Object>> relTypes = (List<Map<String, Object>>) response.getBody();
         assertThat(relTypes).isNotNull();
         return relTypes;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> ciTypes(ResponseEntity<List> response) {
+        List<Map<String, Object>> types = (List<Map<String, Object>>) response.getBody();
+        assertThat(types).isNotNull();
+        return types;
     }
 
     private static Map<String, Object> only(List<Map<String, Object>> items, String code) {

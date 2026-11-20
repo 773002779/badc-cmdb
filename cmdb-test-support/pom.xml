@@ -15,6 +15,10 @@
   <description>Shared embedded PostgreSQL test harness and Flyway migration helper</description>
 
   <dependencies>
+    <dependency>
+      <groupId>com.acme</groupId>
+      <artifactId>cmdb-db</artifactId>
+    </dependency>
     <!-- Declared compile here (overriding the test scope from
          dependencyManagement) because the harness itself starts the server. -->
     <dependency>

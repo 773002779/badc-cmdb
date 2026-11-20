@@ -32,15 +32,16 @@ public class GlobalExceptionHandler {
     }
 
     /**
-     * HTTP mapping of the CMDB error code table.
-     * Everything that has no explicit mapping is a server-side failure.
+     * HTTP mapping of the CMDB error code table. Anything that has no explicit
+     * mapping is a server-side failure.
      */
     static HttpStatus httpStatusOf(String code) {
         if (code == null) {
             return HttpStatus.INTERNAL_SERVER_ERROR;
         }
         return switch (code) {
-            case "CMDB-4091" -> HttpStatus.CONFLICT;
+            case "CMDB-4090", "CMDB-4091" -> HttpStatus.CONFLICT;
+            case "CMDB-4120" -> HttpStatus.PRECONDITION_FAILED;
             case "CMDB-4220" -> HttpStatus.UNPROCESSABLE_ENTITY;
             case "CMDB-4040" -> HttpStatus.NOT_FOUND;
             case "CMDB-4030" -> HttpStatus.FORBIDDEN;

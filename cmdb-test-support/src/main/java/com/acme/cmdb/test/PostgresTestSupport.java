@@ -7,9 +7,6 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import javax.sql.DataSource;
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
 
 /**
  * Embedded PostgreSQL harness shared by every module that needs a real
@@ -26,6 +23,9 @@ public final class PostgresTestSupport {
     public static final String USER = "postgres";
     public static final String PASSWORD = "postgres";
     public static final String DATABASE = "postgres";
+
+    /** The Flyway migrations live in the resources-only {@code cmdb-db} module. */
+    static final String MIGRATION_LOCATION = "classpath:db/migration";
 
     private static volatile EmbeddedPostgres postgres;
 
@@ -58,15 +58,15 @@ public final class PostgresTestSupport {
     }
 
     /**
-     * Applies every Flyway migration found for this build. The canonical
-     * migration location is {@code cmdb-boot/src/main/resources/db/migration};
-     * when the classpath already exposes {@code db/migration} (cmdb-boot tests)
-     * that location is used instead.
+     * Applies every Flyway migration shipped by {@code cmdb-db}. That module is
+     * a compile dependency of this one, so the canonical
+     * {@code classpath:db/migration} location is always present - in module
+     * tests, in IDE runs and in packaged jars alike.
      */
     public static void flywayMigrate(DataSource dataSource) {
         Flyway.configure()
                 .dataSource(dataSource)
-                .locations(locations())
+                .locations(MIGRATION_LOCATION)
                 .load()
                 .migrate();
     }
@@ -80,28 +80,5 @@ public final class PostgresTestSupport {
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to start embedded PostgreSQL", e);
         }
-    }
-
-    static String[] locations() {
-        ClassLoader classLoader = Thread.currentThread().getContextClassLoader();
-        if (classLoader != null && classLoader.getResource("db/migration") != null) {
-            // cmdb-boot tests: the migrations are on the classpath already.
-            return new String[]{"classpath:db/migration"};
-        }
-
-        Path directory = Paths.get("").toAbsolutePath();
-        while (directory != null) {
-            Path candidate = directory.resolve("cmdb-boot")
-                    .resolve("src").resolve("main").resolve("resources")
-                    .resolve("db").resolve("migration");
-            if (Files.isDirectory(candidate)) {
-                return new String[]{"filesystem:" + candidate.toString().replace('\\', '/')};
-            }
-            directory = directory.getParent();
-        }
-
-        throw new IllegalStateException(
-                "No Flyway migration location found: expected classpath:db/migration "
-                        + "or cmdb-boot/src/main/resources/db/migration above the working directory");
     }
 }

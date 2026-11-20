@@ -140,8 +140,8 @@ SELECT t.id, a.code, a.name, a.data_type, a.required::boolean,
     ('cloud_host', 'spec',        '规格',     'string', FALSE, NULL, NULL, NULL, FALSE, 'cloud_api', FALSE, 20, NULL),
     ('cloud_host', 'image',       '镜像',     'string', FALSE, NULL, NULL, NULL, FALSE, 'cloud_api', FALSE, 30, NULL),
     ('cloud_host', 'status',      '状态',     'enum',   FALSE, '["running","stopped","error"]', NULL, NULL, FALSE, 'cloud_api', TRUE, 40, NULL),
-    ('cloud_host', 'private_ip',  '私网 IP',  'string', FALSE, NULL, NULL, '^(\d{1,3}\.){3}\d{1,3}$', FALSE, 'cloud_api', TRUE, 50, NULL),
-    ('cloud_host', 'public_ip',   '公网 IP',  'string', FALSE, NULL, NULL, '^(\d{1,3}\.){3}\d{1,3}$', FALSE, 'cloud_api', TRUE, 60, NULL),
+    ('cloud_host', 'private_ip',  '私网 IP',  'string', FALSE, NULL, NULL, '^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}$', FALSE, 'cloud_api', TRUE, 50, NULL),
+    ('cloud_host', 'public_ip',   '公网 IP',  'string', FALSE, NULL, NULL, '^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}$', FALSE, 'cloud_api', TRUE, 60, NULL),
     ('cloud_host', 'zone',        '可用区',   'string', FALSE, NULL, NULL, NULL, FALSE, 'cloud_api', FALSE, 70, NULL),
     ('cloud_host', 'tags',        '标签',     'json',   FALSE, NULL, NULL, NULL, FALSE, 'cloud_api', FALSE, 80, NULL),
 
@@ -155,7 +155,7 @@ SELECT t.id, a.code, a.name, a.data_type, a.required::boolean,
     ('k8s_cluster', 'node_count',   '节点数',    'int',    FALSE, NULL, NULL, NULL, FALSE, 'cloud_api', FALSE, 40, NULL),
 
     ('k8s_node', 'node_name', '节点名', 'string', TRUE,  NULL, NULL, NULL, FALSE, 'agent', TRUE,  10, NULL),
-    ('k8s_node', 'ip',        'IP',     'string', FALSE, NULL, NULL, '^(\d{1,3}\.){3}\d{1,3}$', FALSE, 'agent', TRUE, 20, NULL),
+    ('k8s_node', 'ip',        'IP',     'string', FALSE, NULL, NULL, '^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}$', FALSE, 'agent', TRUE, 20, NULL),
     ('k8s_node', 'spec',      '规格',   'string', FALSE, NULL, NULL, NULL, FALSE, 'agent', FALSE, 30, NULL),
     ('k8s_node', 'status',    '状态',   'enum',   FALSE, '["ready","not_ready","unknown"]', NULL, NULL, FALSE, 'agent', TRUE, 40, NULL),
 
@@ -165,7 +165,7 @@ SELECT t.id, a.code, a.name, a.data_type, a.required::boolean,
     ('k8s_workload', 'image',     '镜像',     'string', FALSE, NULL, NULL, NULL, FALSE, 'agent', FALSE, 40, NULL),
 
     ('k8s_pod', 'pod_uid',   'Pod UID', 'string', TRUE,  NULL, NULL, NULL, FALSE, 'agent', TRUE,  10, NULL),
-    ('k8s_pod', 'ip',        'Pod IP',  'string', FALSE, NULL, NULL, '^(\d{1,3}\.){3}\d{1,3}$', FALSE, 'agent', TRUE, 20, NULL),
+    ('k8s_pod', 'ip',        'Pod IP',  'string', FALSE, NULL, NULL, '^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}$', FALSE, 'agent', TRUE, 20, NULL),
     ('k8s_pod', 'phase',     '阶段',    'enum',   FALSE, '["Pending","Running","Succeeded","Failed","Unknown"]', NULL, NULL, FALSE, 'agent', TRUE, 30, NULL),
     ('k8s_pod', 'node_name', '节点名',  'string', FALSE, NULL, NULL, NULL, FALSE, 'agent', TRUE, 40, NULL),
 
@@ -174,20 +174,20 @@ SELECT t.id, a.code, a.name, a.data_type, a.required::boolean,
     ('function', 'trigger_type',  '触发器',   'enum',   FALSE, '["http","timer","queue","event"]', NULL, NULL, FALSE, 'cloud_api', FALSE, 30, NULL),
 
     ('vpc', 'vpc_id', 'VPC ID', 'string', TRUE,  NULL, NULL, NULL, FALSE, 'cloud_api', TRUE,  10, NULL),
-    ('vpc', 'cidr',   '网段',   'string', TRUE,  NULL, NULL, '^(\d{1,3}\.){3}\d{1,3}/\d{1,2}$', FALSE, 'cloud_api', TRUE, 20, NULL),
+    ('vpc', 'cidr',   '网段',   'string', TRUE,  NULL, NULL, '^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}/(3[0-2]|[12]?[0-9])$', FALSE, 'cloud_api', TRUE, 20, NULL),
     ('vpc', 'region', '地域',   'string', FALSE, NULL, NULL, NULL, FALSE, 'cloud_api', TRUE, 30, NULL),
 
     ('subnet', 'subnet_id', '子网 ID', 'string', TRUE,  NULL, NULL, NULL, FALSE, 'cloud_api', TRUE,  10, NULL),
-    ('subnet', 'cidr',      '网段',    'string', TRUE,  NULL, NULL, '^(\d{1,3}\.){3}\d{1,3}/\d{1,2}$', FALSE, 'cloud_api', TRUE, 20, NULL),
+    ('subnet', 'cidr',      '网段',    'string', TRUE,  NULL, NULL, '^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}/(3[0-2]|[12]?[0-9])$', FALSE, 'cloud_api', TRUE, 20, NULL),
     ('subnet', 'zone',      '可用区',  'string', FALSE, NULL, NULL, NULL, FALSE, 'cloud_api', FALSE, 30, NULL),
     ('subnet', 'vpc_id',    'VPC ID',  'string', FALSE, NULL, NULL, NULL, FALSE, 'cloud_api', TRUE, 40, NULL),
 
     ('load_balancer', 'lb_id',     '实例 ID', 'string', TRUE,  NULL, NULL, NULL, FALSE, 'cloud_api', TRUE,  10, NULL),
-    ('load_balancer', 'vip',       'VIP',     'string', FALSE, NULL, NULL, '^(\d{1,3}\.){3}\d{1,3}$', FALSE, 'cloud_api', TRUE, 20, NULL),
+    ('load_balancer', 'vip',       'VIP',     'string', FALSE, NULL, NULL, '^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}$', FALSE, 'cloud_api', TRUE, 20, NULL),
     ('load_balancer', 'listeners', '监听',    'json',   FALSE, NULL, NULL, NULL, FALSE, 'cloud_api', FALSE, 30, NULL),
 
     ('eip', 'eip_id',   '实例 ID', 'string', TRUE,  NULL, NULL, NULL, FALSE, 'cloud_api', TRUE,  10, NULL),
-    ('eip', 'address',  '地址',    'string', TRUE,  NULL, NULL, '^(\d{1,3}\.){3}\d{1,3}$', FALSE, 'cloud_api', TRUE, 20, NULL),
+    ('eip', 'address',  '地址',    'string', TRUE,  NULL, NULL, '^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}$', FALSE, 'cloud_api', TRUE, 20, NULL),
     ('eip', 'bound_to', '绑定对象', 'string', FALSE, NULL, NULL, NULL, FALSE, 'cloud_api', TRUE, 30, NULL),
 
     ('nat', 'nat_id',    '实例 ID', 'string', TRUE,  NULL, NULL, NULL, FALSE, 'cloud_api', TRUE, 10, NULL),

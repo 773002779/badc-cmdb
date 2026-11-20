@@ -12,6 +12,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.DateTimeException;
@@ -88,22 +89,30 @@ public class ModelService {
      *                       {@code CMDB-4040} when the parent type does not exist,
      *                       {@code CMDB-4091} when the code is already taken
      */
+    @Transactional
     public CiType createType(CreateTypeCmd cmd) {
         Objects.requireNonNull(cmd, "cmd");
         String code = requireText(cmd.code(), "code");
         if (!CODE_PATTERN.matcher(code).matches()) {
             throw invalid("CI type code must match " + CODE_PATTERN.pattern() + ": " + code);
         }
+        checkMaxLength(code, "code", 64);
         String name = requireText(cmd.name(), "name");
+        checkMaxLength(name, "name", 128);
+        String icon = trimToNull(cmd.icon());
+        if (icon != null) {
+            checkMaxLength(icon, "icon", 64);
+        }
         if (ciTypeMapper.existsByCode(code)) {
             throw duplicateType(code);
         }
 
+        CiType parent = null;
         Long parentId = null;
         int level = 1;
         String parentCode = trimToNull(cmd.parentCode());
         if (parentCode != null) {
-            CiType parent = ciTypeMapper.findByCode(parentCode)
+            parent = ciTypeMapper.findByCode(parentCode)
                     .orElseThrow(() -> new CmdbException(ErrorCode.NOT_FOUND,
                             "Parent CI type not found: " + parentCode));
             parentId = parent.id();
@@ -113,11 +122,14 @@ public class ModelService {
         // Validate attributes before touching the database so a bad definition
         // never leaves a half-created type behind.
         List<AttrDef> prepared = prepareAttrs(0L, code, cmd.attrs());
+        if (parent != null) {
+            assertRequiredNotRelaxed(parent, prepared);
+        }
 
         long id;
         try {
             id = ciTypeMapper.insert(new CiType(null, code, name, parentId, level, true, 1,
-                    trimToNull(cmd.icon()), trimToNull(cmd.description())));
+                    icon, trimToNull(cmd.description())));
         } catch (DuplicateKeyException e) {
             throw duplicateType(code);
         }
@@ -164,13 +176,16 @@ public class ModelService {
      *                       {@code CMDB-4040} when a referenced CI type does not exist,
      *                       {@code CMDB-4091} when the code is already taken
      */
+    @Transactional
     public RelType createRelType(CreateRelTypeCmd cmd) {
         Objects.requireNonNull(cmd, "cmd");
         String code = requireText(cmd.code(), "code");
         if (!CODE_PATTERN.matcher(code).matches()) {
             throw invalid("Relation type code must match " + CODE_PATTERN.pattern() + ": " + code);
         }
+        checkMaxLength(code, "code", 64);
         String name = requireText(cmd.name(), "name");
+        checkMaxLength(name, "name", 128);
         if (relTypeMapper.existsByCode(code)) {
             throw duplicateRelType(code);
         }
@@ -192,6 +207,9 @@ public class ModelService {
         BigDecimal weight = cmd.weight() == null ? BigDecimal.ONE : cmd.weight();
         if (weight.signum() < 0 || weight.compareTo(BigDecimal.valueOf(100)) >= 0) {
             throw invalid("weight must be within [0, 100): " + weight);
+        }
+        if (weight.stripTrailingZeros().scale() > 2) {
+            throw invalid("weight must have at most 2 decimal places: " + weight);
         }
 
         try {
@@ -311,7 +329,9 @@ public class ModelService {
         if (!CODE_PATTERN.matcher(code).matches()) {
             throw invalid("Attribute code must match " + CODE_PATTERN.pattern() + ": " + code);
         }
+        checkMaxLength(code, "attribute code", 64);
         String name = trimToNull(cmd.name()) == null ? code : cmd.name().trim();
+        checkMaxLength(name, "attribute name", 128);
         String dataType = trimToNull(cmd.dataType()) == null ? AttrDef.TYPE_STRING : cmd.dataType().trim().toLowerCase();
         if (!DATA_TYPES.contains(dataType)) {
             throw invalid("Unknown data type " + dataType + " for attribute " + code
@@ -327,6 +347,7 @@ public class ModelService {
         }
         String validator = trimToNull(cmd.validator());
         if (validator != null) {
+            checkMaxLength(validator, "validator", 512);
             try {
                 Pattern.compile(validator);
             } catch (PatternSyntaxException e) {
@@ -470,19 +491,9 @@ public class ModelService {
     }
 
     private static boolean isBlank(Object value) {
-        if (value == null) {
-            return true;
-        }
-        if (value instanceof CharSequence text) {
-            return text.toString().isBlank();
-        }
-        if (value instanceof Collection<?> collection) {
-            return collection.isEmpty();
-        }
-        if (value instanceof Map<?, ?> map) {
-            return map.isEmpty();
-        }
-        return false;
+        // Only null and blank text mean "not supplied"; an empty JSON object or
+        // array is a perfectly valid value for a required json attribute.
+        return value == null || (value instanceof CharSequence text && text.toString().isBlank());
     }
 
     private static String requireText(String value, String field) {
@@ -491,6 +502,33 @@ public class ModelService {
             throw invalid(field + " is required");
         }
         return text;
+    }
+
+    /** Mirrors the VARCHAR limits of the V2 schema so bad input never reaches the database. */
+    private static void checkMaxLength(String value, String field, int maxLength) {
+        if (value != null && value.length() > maxLength) {
+            throw invalid(field + " must be at most " + maxLength + " characters (was "
+                    + value.length() + ")");
+        }
+    }
+
+    /**
+     * A child type may override most properties of an inherited attribute, but
+     * required-ness is monotonic: a required parent attribute can never become
+     * optional in a subtype.
+     */
+    private void assertRequiredNotRelaxed(CiType parent, List<AttrDef> declared) {
+        Map<String, AttrDef> inherited = new LinkedHashMap<>();
+        for (AttrDef attr : effectiveAttrs(parent)) {
+            inherited.put(attr.code(), attr);
+        }
+        for (AttrDef attr : declared) {
+            AttrDef parentAttr = inherited.get(attr.code());
+            if (parentAttr != null && parentAttr.required() && !attr.required()) {
+                throw invalid("Attribute " + attr.code() + " is required by parent CI type "
+                        + parent.code() + " and cannot be relaxed to optional");
+            }
+        }
     }
 
     private static String trimToNull(String value) {

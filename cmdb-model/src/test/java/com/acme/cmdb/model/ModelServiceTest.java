@@ -16,10 +16,15 @@ import org.assertj.core.api.ThrowableAssert;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
 
 import javax.sql.DataSource;
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -30,27 +35,34 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 /**
  * Exercises the meta model against a real PostgreSQL 16 started by the shared
  * {@code cmdb-test-support} harness, with the V2 reference data already applied.
+ *
+ * <p>The service is wrapped in a programmatic transaction proxy (the test
+ * constructs the service by hand rather than booting a Spring context), so the
+ * rollback behaviour of {@code @Transactional} is exercised for real.</p>
  */
 @ExtendWith(EmbeddedPostgresExtension.class)
 class ModelServiceTest {
 
     /** CI types created by these tests; they are removed before every test to stay order-independent. */
     private static final List<String> TEST_TYPE_CODES =
-            List.of("host", "api_svc", "api_child");
+            List.of("host", "api_svc", "api_child", "api_parent", "api_json");
 
     private static final List<String> TEST_REL_CODES = List.of("TEST_REL");
 
+    private DataSource dataSource;
+    private NamedParameterJdbcTemplate named;
     private JdbcTemplate jdbc;
     private ModelService service;
 
     @BeforeEach
     void setUp(DataSource dataSource) {
-        NamedParameterJdbcTemplate named = new NamedParameterJdbcTemplate(dataSource);
-        jdbc = new JdbcTemplate(dataSource);
+        this.dataSource = dataSource;
+        this.named = new NamedParameterJdbcTemplate(dataSource);
+        this.jdbc = new JdbcTemplate(dataSource);
         jdbc.execute("DELETE FROM ci_type WHERE code IN (" + quoted(TEST_TYPE_CODES) + ")");
         jdbc.execute("DELETE FROM rel_type WHERE code IN (" + quoted(TEST_REL_CODES) + ")");
-        service = new ModelService(
-                new CiTypeMapper(named), new AttrDefMapper(named), new RelTypeMapper(named));
+        service = transactional(new ModelService(
+                new CiTypeMapper(named), new AttrDefMapper(named), new RelTypeMapper(named)));
     }
 
     // ------------------------------------------------------------------
@@ -94,25 +106,56 @@ class ModelServiceTest {
     }
 
     // ------------------------------------------------------------------
-    // Additional coverage
+    // Inheritance
     // ------------------------------------------------------------------
 
     @Test
     void child_type_overrides_inherited_attribute() {
         service.createType(new CreateTypeCmd("api_child", "子类型", "k8s_workload", null, null,
-                List.of(new AttrDefCmd("namespace", "命名空间", "string", false))));
+                List.of(new AttrDefCmd("replicas", "副本数", "int", false, List.of(), 2,
+                        null, false, "manual", false, 10, null))));
 
         CiType child = service.getType("api_child");
         List<AttrDef> attrs = service.attrsOf(child.id());
 
-        assertThat(attrs).filteredOn(attr -> attr.code().equals("namespace")).singleElement()
+        assertThat(attrs).filteredOn(attr -> attr.code().equals("replicas")).singleElement()
                 .satisfies(attr -> {
                     assertThat(attr.ciTypeId()).isEqualTo(child.id());
-                    assertThat(attr.required()).isFalse();
+                    assertThat(attr.defaultValue()).isEqualTo(2);
                 });
         // Attributes that are only declared by the parent are still visible.
-        assertThat(attrs).extracting(AttrDef::code).contains("kind", "replicas");
+        assertThat(attrs).extracting(AttrDef::code).contains("kind", "image");
     }
+
+    @Test
+    void child_cannot_relax_required_parent_attribute() {
+        service.createType(new CreateTypeCmd("api_parent", "父类型", null, null, null,
+                List.of(AttrDefCmd.requiredString("region", "地域"))));
+
+        CmdbException exception = catchCmdbException(() -> service.createType(
+                new CreateTypeCmd("api_child", "子类型", "api_parent", null, null,
+                        List.of(AttrDefCmd.optionalString("region", "地域")))));
+
+        assertThat(exception.code()).isEqualTo("CMDB-4001");
+        assertThat(exception.getMessage()).contains("region").contains("api_parent");
+        assertThat(countCiType("api_child")).isZero();
+    }
+
+    @Test
+    void child_validate_still_enforces_parent_required_attributes() {
+        // k8s_pod inherits required namespace/kind from k8s_workload and adds required pod_uid.
+        CmdbException exception = catchCmdbException(
+                () -> service.validate("k8s_pod", Map.of("pod_uid", "uid-1")));
+
+        assertThat(exception.code()).isEqualTo("CMDB-4220");
+        assertThat(detailsFields(exception))
+                .containsKeys("namespace", "kind")
+                .doesNotContainKey("pod_uid");
+    }
+
+    // ------------------------------------------------------------------
+    // Validation
+    // ------------------------------------------------------------------
 
     @Test
     void reports_every_invalid_field_at_once() {
@@ -132,23 +175,42 @@ class ModelServiceTest {
     }
 
     @Test
-    void accepts_nested_enum_values_and_applies_seeded_regex() {
+    void seeded_ipv4_and_cidr_validators_are_strict() {
         List<AttrDef> attrs = service.attrsOf(service.getType("cloud_host").id());
         assertThat(attrs).filteredOn(attr -> attr.code().equals("status")).singleElement()
                 .satisfies(attr -> assertThat(attr.enumValues())
                         .containsExactly("running", "stopped", "error"));
 
-        // Valid seeded payload passes.
+        // Valid seeded payload passes, including a legal IPv4 address.
         service.validate("cloud_host", Map.of(
-                "instance_id", "i-123", "private_ip", "10.0.0.1", "status", "running"));
+                "instance_id", "i-123", "private_ip", "10.20.30.40", "status", "running"));
 
-        // Type, enum and regex violations are reported per field.
-        CmdbException exception = catchCmdbException(
-                () -> service.validate("cloud_host", Map.of(
-                        "instance_id", "i-123", "private_ip", "10.0.0", "status", "bogus")));
-        assertThat(detailsFields(exception))
+        // Octets above 255 are rejected by the seeded IPv4 regex.
+        CmdbException invalidIp = catchCmdbException(() -> service.validate("cloud_host", Map.of(
+                "instance_id", "i-123", "private_ip", "999.0.0.1", "status", "bogus")));
+        assertThat(detailsFields(invalidIp))
                 .containsEntry("status", "must be one of running, stopped, error")
-                .containsEntry("private_ip", "does not match ^(\\d{1,3}\\.){3}\\d{1,3}$");
+                .containsKey("private_ip");
+        assertThat(detailsFields(invalidIp).get("private_ip")).startsWith("does not match");
+
+        // CIDR suffixes above 32 are rejected as well.
+        CmdbException invalidCidr = catchCmdbException(
+                () -> service.validate("vpc", Map.of("vpc_id", "vpc-1", "cidr", "10.0.0.0/33")));
+        assertThat(detailsFields(invalidCidr)).containsKey("cidr");
+        service.validate("vpc", Map.of("vpc_id", "vpc-1", "cidr", "10.0.0.0/24"));
+    }
+
+    @Test
+    void empty_json_object_is_a_valid_required_value() {
+        service.createType(new CreateTypeCmd("api_json", "JSON 类型", null, null, null,
+                List.of(new AttrDefCmd("config", "配置", "json", true))));
+
+        // An empty object / array is a value, not a missing attribute.
+        service.validate("api_json", Map.of("config", Map.of()));
+        service.validate("api_json", Map.of("config", List.of()));
+
+        CmdbException exception = catchCmdbException(() -> service.validate("api_json", Map.of()));
+        assertThat(detailsFields(exception)).containsEntry("config", "is required");
     }
 
     @Test
@@ -158,6 +220,10 @@ class ModelServiceTest {
                 .extracting("code")
                 .isEqualTo("CMDB-4040");
     }
+
+    // ------------------------------------------------------------------
+    // Relation types
+    // ------------------------------------------------------------------
 
     @Test
     void creates_relation_type_and_rejects_duplicate_code() {
@@ -184,6 +250,73 @@ class ModelServiceTest {
     }
 
     @Test
+    void rejects_relation_type_weight_with_more_than_two_decimals() {
+        CmdbException exception = catchCmdbException(() -> service.createRelType(
+                new CreateRelTypeCmd("TEST_REL", "测试关系", null, null, null, null, true,
+                        new BigDecimal("1.234"), null)));
+        assertThat(exception.code()).isEqualTo("CMDB-4001");
+        assertThat(exception.getMessage()).contains("weight");
+        assertThat(countRelType("TEST_REL")).isZero();
+
+        RelType created = service.createRelType(new CreateRelTypeCmd("TEST_REL", "测试关系",
+                null, null, null, null, true, new BigDecimal("1.25"), null));
+        assertThat(created.weight()).isEqualByComparingTo("1.25");
+    }
+
+    // ------------------------------------------------------------------
+    // Definition limits and atomicity
+    // ------------------------------------------------------------------
+
+    @Test
+    void rejects_over_long_definition_fields_before_insert() {
+        List<CreateTypeCmd> invalidCommands = List.of(
+                new CreateTypeCmd("host", "n".repeat(129)),
+                new CreateTypeCmd("h".repeat(65), "类型"),
+                withAttribute(new AttrDefCmd("instance_id", "n".repeat(129), "string", true)),
+                withAttribute(new AttrDefCmd("c".repeat(65), "实例 ID", "string", true)),
+                withAttribute(new AttrDefCmd("instance_id", "实例 ID", "string", true, List.of(),
+                        null, "v".repeat(513), false, "manual", false, 0, null)));
+
+        for (CreateTypeCmd invalid : invalidCommands) {
+            CmdbException exception = catchCmdbException(() -> service.createType(invalid));
+            assertThat(exception.code()).as("command code %s", invalid.code()).isEqualTo("CMDB-4001");
+            assertThat(exception.getMessage()).contains("at most");
+            assertThat(countCiType(invalid.code())).isZero();
+        }
+
+        CmdbException relException = catchCmdbException(
+                () -> service.createRelType(new CreateRelTypeCmd("R".repeat(65), "关系")));
+        assertThat(relException.code()).isEqualTo("CMDB-4001");
+        assertThat(relException.getMessage()).contains("at most");
+    }
+
+    @Test
+    void rolls_back_partial_type_when_attribute_insert_fails() {
+        AttrDefMapper failingMapper = new AttrDefMapper(named) {
+            @Override
+            public void insert(AttrDef attr) {
+                super.insert(attr);
+                throw new IllegalStateException("simulated failure after attribute insert");
+            }
+        };
+        ModelService failingService = transactional(new ModelService(
+                new CiTypeMapper(named), failingMapper, new RelTypeMapper(named)));
+
+        assertThatThrownBy(() -> failingService.createType(cmd("host")))
+                .isInstanceOf(IllegalStateException.class);
+
+        assertThat(countCiType("host")).isZero();
+        assertThat(jdbc.queryForObject("""
+                select count(*) from attr_def a join ci_type t on t.id = a.ci_type_id
+                 where t.code = 'host'
+                """, Integer.class)).isZero();
+    }
+
+    // ------------------------------------------------------------------
+    // Seed data
+    // ------------------------------------------------------------------
+
+    @Test
     void seeds_reference_ci_and_relation_types() {
         assertThat(service.listTypes()).extracting(CiType::code)
                 .contains("business_line", "cloud_host", "k8s_pod", "k8s_workload", "rds", "waf");
@@ -196,9 +329,38 @@ class ModelServiceTest {
     // Helpers
     // ------------------------------------------------------------------
 
+    /**
+     * Wraps the service in a real Spring transaction proxy so {@code @Transactional}
+     * is honoured exactly as in the application context.
+     */
+    private ModelService transactional(ModelService target) {
+        ProxyFactory proxyFactory = new ProxyFactory(target);
+        proxyFactory.setProxyTargetClass(true);
+        proxyFactory.addAdvice(new TransactionInterceptor(
+                new DataSourceTransactionManager(dataSource),
+                new AnnotationTransactionAttributeSource()));
+        return (ModelService) proxyFactory.getProxy();
+    }
+
     private static CreateTypeCmd cmd(String code) {
         return new CreateTypeCmd(code, code + " 类型", null, null, null,
                 List.of(AttrDefCmd.requiredString("instance_id", "实例 ID")));
+    }
+
+    private static CreateTypeCmd withAttribute(AttrDefCmd attr) {
+        return new CreateTypeCmd("host", "host 类型", null, null, null, List.of(attr));
+    }
+
+    private int countCiType(String code) {
+        Integer count = jdbc.queryForObject("select count(*) from ci_type where code = ?",
+                Integer.class, code);
+        return count == null ? 0 : count;
+    }
+
+    private int countRelType(String code) {
+        Integer count = jdbc.queryForObject("select count(*) from rel_type where code = ?",
+                Integer.class, code);
+        return count == null ? 0 : count;
     }
 
     private static CmdbException catchCmdbException(ThrowableAssert.ThrowingCallable action) {
