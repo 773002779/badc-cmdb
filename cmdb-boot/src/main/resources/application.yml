@@ -1,0 +1,22 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: cmdb
+  datasource:
+    url: ${CMDB_DB_URL:jdbc:postgresql://localhost:5432/cmdb}
+    username: ${CMDB_DB_USER:cmdb}
+    password: ${CMDB_DB_PASSWORD:cmdb}
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      enabled: true
