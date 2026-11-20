@@ -85,6 +85,21 @@ class ApplicationSmokeTest extends PostgresTestBase {
     }
 
     @Test
+    void flyway_migration_v3_is_applied_with_ci_tables() {
+        Integer appliedV3 = jdbc.queryForObject(
+                "select count(*) from flyway_schema_history where version = '3' and success = true",
+                Integer.class);
+        assertThat(appliedV3).isEqualTo(1);
+
+        List<String> tables = jdbc.queryForList(
+                "select table_name from information_schema.tables where table_schema = 'public'",
+                String.class);
+        assertThat(tables).contains(
+                "ci", "ci_attr_version", "ci_tag", "ci_history", "ci_lock",
+                "reconcile_conflict", "outbox_event");
+    }
+
+    @Test
     void required_postgres_extensions_are_installed() {
         List<String> extensions = jdbc.queryForList("select extname from pg_extension", String.class);
 

@@ -1,0 +1,220 @@
+package com.acme.cmdb.core.infra;
+
+import com.acme.cmdb.core.domain.Ci;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+
+/**
+ * Hand-written Spring JDBC repository for {@code ci}.
+ *
+ * <p>All mutations used by the write path go through this class; the guarded
+ * {@link #update(Ci, long)} applies the optimistic-lock version in the
+ * {@code WHERE} clause and returns the number of affected rows, so a lost
+ * update is detectable (and mapped to {@code CMDB-4120} by the service).</p>
+ */
+@Repository
+public class CiMapper {
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final TypeReference<Map<String, Object>> ATTRS = new TypeReference<>() {
+    };
+
+    private static final String COLUMNS =
+            "id, tenant_id, type_id, name, unique_key, status, env, owner_id, org_unit_id, "
+                    + "quality_score, confidence, source, attrs, version, deleted_at, created_at, "
+                    + "updated_at, created_by, updated_by";
+
+    private static final RowMapper<Ci> ROW_MAPPER = (rs, rowNum) -> new Ci(
+            readUuid(rs, "id"),
+            rs.getString("tenant_id"),
+            rs.getLong("type_id"),
+            rs.getString("name"),
+            rs.getString("unique_key"),
+            rs.getString("status"),
+            rs.getString("env"),
+            readLong(rs, "owner_id"),
+            readLong(rs, "org_unit_id"),
+            readInteger(rs, "quality_score"),
+            rs.getBigDecimal("confidence"),
+            rs.getString("source"),
+            readAttrs(rs.getString("attrs")),
+            rs.getLong("version"),
+            readInstant(rs, "deleted_at"),
+            readInstant(rs, "created_at"),
+            readInstant(rs, "updated_at"),
+            rs.getString("created_by"),
+            rs.getString("updated_by"));
+
+    private final NamedParameterJdbcTemplate jdbc;
+
+    public CiMapper(NamedParameterJdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    public Optional<Ci> findById(UUID id) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM ci WHERE id = CAST(:id AS uuid)",
+                Map.of("id", id.toString()), ROW_MAPPER).stream().findFirst();
+    }
+
+    public Optional<Ci> findByTypeIdAndUniqueKey(long typeId, String uniqueKey) {
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("typeId", typeId)
+                .addValue("uniqueKey", uniqueKey);
+        return jdbc.query("SELECT " + COLUMNS + " FROM ci "
+                        + "WHERE type_id = :typeId AND unique_key = :uniqueKey "
+                        + "AND deleted_at IS NULL",
+                params, ROW_MAPPER).stream().findFirst();
+    }
+
+    /**
+     * Inserts a CI; a duplicate active {@code (type_id, unique_key)} raises
+     * {@link org.springframework.dao.DuplicateKeyException} which the service maps
+     * to {@code CMDB-4091}.
+     */
+    public void insert(Ci ci) {
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("id", ci.id().toString())
+                .addValue("tenantId", ci.tenantId())
+                .addValue("typeId", ci.typeId())
+                .addValue("name", ci.name())
+                .addValue("uniqueKey", ci.uniqueKey())
+                .addValue("status", ci.status())
+                .addValue("env", ci.env())
+                .addValue("ownerId", ci.ownerId())
+                .addValue("orgUnitId", ci.orgUnitId())
+                .addValue("qualityScore", ci.qualityScore())
+                .addValue("confidence", ci.confidence())
+                .addValue("source", ci.source())
+                .addValue("attrs", writeJson(ci.attrs()))
+                .addValue("version", ci.version())
+                .addValue("createdAt", timestamp(ci.createdAt()))
+                .addValue("updatedAt", timestamp(ci.updatedAt()))
+                .addValue("createdBy", ci.createdBy())
+                .addValue("updatedBy", ci.updatedBy());
+
+        jdbc.update("""
+                INSERT INTO ci (id, tenant_id, type_id, name, unique_key, status, env, owner_id,
+                                org_unit_id, quality_score, confidence, source, attrs, version,
+                                created_at, updated_at, created_by, updated_by)
+                VALUES (CAST(:id AS uuid), :tenantId, :typeId, :name, :uniqueKey, :status, :env,
+                        :ownerId, :orgUnitId, :qualityScore, :confidence, :source,
+                        CAST(:attrs AS jsonb), :version, :createdAt, :updatedAt, :createdBy,
+                        :updatedBy)
+                """, params);
+    }
+
+    /**
+     * @return number of affected rows; {@code 0} means the version did not match
+     *         (or the CI was deleted concurrently)
+     */
+    public int update(Ci ci, long expectedVersion) {
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("id", ci.id().toString())
+                .addValue("name", ci.name())
+                .addValue("status", ci.status())
+                .addValue("env", ci.env())
+                .addValue("ownerId", ci.ownerId())
+                .addValue("orgUnitId", ci.orgUnitId())
+                .addValue("qualityScore", ci.qualityScore())
+                .addValue("confidence", ci.confidence())
+                .addValue("source", ci.source())
+                .addValue("attrs", writeJson(ci.attrs()))
+                .addValue("version", ci.version())
+                .addValue("updatedAt", timestamp(ci.updatedAt()))
+                .addValue("updatedBy", ci.updatedBy())
+                .addValue("expectedVersion", expectedVersion);
+
+        return jdbc.update("""
+                UPDATE ci
+                   SET name         = :name,
+                       status       = :status,
+                       env          = :env,
+                       owner_id     = :ownerId,
+                       org_unit_id  = :orgUnitId,
+                       quality_score = :qualityScore,
+                       confidence   = :confidence,
+                       source       = :source,
+                       attrs        = CAST(:attrs AS jsonb),
+                       version      = :version,
+                       updated_at   = :updatedAt,
+                       updated_by   = :updatedBy
+                 WHERE id = CAST(:id AS uuid)
+                   AND version = :expectedVersion
+                   AND deleted_at IS NULL
+                """, params);
+    }
+
+    // ------------------------------------------------------------------
+    // JDBC helpers (also used by the other core repositories)
+    // ------------------------------------------------------------------
+
+    static OffsetDateTime timestamp(Instant instant) {
+        return instant == null ? null : OffsetDateTime.ofInstant(instant, ZoneOffset.UTC);
+    }
+
+    static Instant readInstant(ResultSet rs, String column) throws SQLException {
+        OffsetDateTime value = rs.getObject(column, OffsetDateTime.class);
+        return value == null ? null : value.toInstant();
+    }
+
+    static UUID readUuid(ResultSet rs, String column) throws SQLException {
+        Object value = rs.getObject(column);
+        if (value == null) {
+            return null;
+        }
+        return value instanceof UUID uuid ? uuid : UUID.fromString(value.toString());
+    }
+
+    static Long readLong(ResultSet rs, String column) throws SQLException {
+        long value = rs.getLong(column);
+        return rs.wasNull() ? null : value;
+    }
+
+    static Integer readInteger(ResultSet rs, String column) throws SQLException {
+        int value = rs.getInt(column);
+        return rs.wasNull() ? null : value;
+    }
+
+    static Map<String, Object> readAttrs(String json) {
+        if (json == null || json.isBlank()) {
+            return new LinkedHashMap<>();
+        }
+        try {
+            return JSON.readValue(json, ATTRS);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Corrupted ci.attrs JSON: " + json, e);
+        }
+    }
+
+    /** Like {@link #readAttrs(String)} but keeps {@code NULL} distinct from {@code {}} (history). */
+    static Map<String, Object> readAttrsNullable(String json) {
+        return json == null ? null : readAttrs(json);
+    }
+
+    static String writeJson(Object value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return JSON.writeValueAsString(value);
+        } catch (JsonProcessingException e) {
+            throw new IllegalArgumentException("Cannot serialize value as JSON: " + value, e);
+        }
+    }
+
+    }

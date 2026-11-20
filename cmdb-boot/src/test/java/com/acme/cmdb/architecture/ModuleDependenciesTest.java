@@ -46,6 +46,9 @@ class ModuleDependenciesTest {
                 "com.acme.cmdb.model.domain",
                 "com.acme.cmdb.model.app",
                 "com.acme.cmdb.model.infra",
+                "com.acme.cmdb.core.domain",
+                "com.acme.cmdb.core.app",
+                "com.acme.cmdb.core.infra",
                 "com.acme.cmdb.api",
                 "com.acme.cmdb.api.dto",
                 "com.acme.cmdb.test");
