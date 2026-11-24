@@ -1,5 +1,6 @@
 package com.acme.cmdb.model.app;
 
+import com.acme.cmdb.common.audit.Audited;
 import com.acme.cmdb.common.error.CmdbException;
 import com.acme.cmdb.common.error.ErrorCode;
 import com.acme.cmdb.model.domain.AttrDef;
@@ -89,6 +90,7 @@ public class ModelService {
      *                       {@code CMDB-4040} when the parent type does not exist,
      *                       {@code CMDB-4091} when the code is already taken
      */
+    @Audited(action = "model.create_type", objectType = "ci_type")
     @Transactional
     public CiType createType(CreateTypeCmd cmd) {
         Objects.requireNonNull(cmd, "cmd");
@@ -176,6 +178,7 @@ public class ModelService {
      *                       {@code CMDB-4040} when a referenced CI type does not exist,
      *                       {@code CMDB-4091} when the code is already taken
      */
+    @Audited(action = "model.create_rel_type", objectType = "rel_type")
     @Transactional
     public RelType createRelType(CreateRelTypeCmd cmd) {
         Objects.requireNonNull(cmd, "cmd");

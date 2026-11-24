@@ -13,6 +13,18 @@ spring:
     locations: classpath:db/migration
 
 cmdb:
+  security:
+    enabled: ${CMDB_SECURITY_ENABLED:true}
+    # Replace in production (>= 32 bytes of entropy).
+    token-secret: ${CMDB_TOKEN_SECRET:cmdb-dev-token-secret-change-me-0123456789abcdef}
+    token-ttl-seconds: ${CMDB_TOKEN_TTL_SECONDS:28800}
+  discovery:
+    # Base64 of a 32-byte AES key. Empty -> development key derivation.
+    credential-key: ${CMDB_CREDENTIAL_KEY:}
+    test-token-secret: ${CMDB_TEST_TOKEN_SECRET:cmdb-dev-test-token-secret-0123456789abcdef}
+    # Real network probe is opt-in because CI/offline environments have no cloud egress.
+    live-probe: ${CMDB_LIVE_PROBE:false}
+    live-probe-timeout-seconds: ${CMDB_LIVE_PROBE_TIMEOUT:5}
   graph:
     uri: ${CMDB_NEO4J_URI:bolt://localhost:7687}
     username: ${CMDB_NEO4J_USER:neo4j}

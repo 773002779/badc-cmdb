@@ -14,4 +14,14 @@ public @interface Audited {
 
     /** Stable audit action code, e.g. {@code ci.update}. */
     String action();
+
+    /** Object type written to {@code audit_log.object_type}; defaults to the target class. */
+    String objectType() default "";
+
+    /**
+     * Index of the method argument that carries the object id, or {@code -1}.
+     * When the return value is a number or a record with an {@code id()}
+     * accessor, that value wins.
+     */
+    int idParam() default -1;
 }

@@ -3,6 +3,7 @@ package com.acme.cmdb.core.app;
 import com.acme.cmdb.common.error.CmdbException;
 import com.acme.cmdb.common.error.ErrorCode;
 import com.acme.cmdb.core.domain.Ci;
+import com.acme.cmdb.core.infra.CiHistoryMapper;
 import com.acme.cmdb.core.infra.CiMapper;
 import com.acme.cmdb.core.infra.CiTagMapper;
 import com.acme.cmdb.model.app.ModelService;
@@ -44,12 +45,23 @@ public class CiQueryService implements CiProjectionSource {
 
     private final CiMapper ciMapper;
     private final CiTagMapper tagMapper;
+    private final CiHistoryMapper historyMapper;
     private final ModelService modelService;
 
-    public CiQueryService(CiMapper ciMapper, CiTagMapper tagMapper, ModelService modelService) {
+    public CiQueryService(CiMapper ciMapper, CiTagMapper tagMapper, CiHistoryMapper historyMapper,
+                          ModelService modelService) {
         this.ciMapper = ciMapper;
         this.tagMapper = tagMapper;
+        this.historyMapper = historyMapper;
         this.modelService = modelService;
+    }
+
+    /** Change history of one CI, oldest first; the CI itself must exist. */
+    @Transactional(readOnly = true)
+    public List<com.acme.cmdb.core.domain.CiHistory> history(UUID ciId) {
+        Objects.requireNonNull(ciId, "ciId");
+        get(ciId);
+        return historyMapper.findByCi(ciId);
     }
 
     /** One filtered page ordered by latest change first. */

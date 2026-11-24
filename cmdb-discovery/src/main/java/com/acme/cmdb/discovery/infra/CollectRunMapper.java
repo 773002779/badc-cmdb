@@ -81,4 +81,18 @@ public class CollectRunMapper {
                 Map.of("taskId", taskId), Integer.class);
         return count == null ? 0 : count;
     }
+
+    public java.util.List<CollectRun> findByTask(long taskId, int limit) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM collect_run WHERE task_id = :taskId "
+                        + "ORDER BY started_at DESC LIMIT :limit",
+                new MapSqlParameterSource().addValue("taskId", taskId)
+                        .addValue("limit", Math.max(1, Math.min(limit, 200))), ROW_MAPPER);
+    }
+
+    public java.util.List<CollectRun> findRecent(int limit) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM collect_run "
+                        + "ORDER BY started_at DESC LIMIT :limit",
+                new MapSqlParameterSource().addValue("limit",
+                        Math.max(1, Math.min(limit, 200))), ROW_MAPPER);
+    }
 }

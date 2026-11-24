@@ -11,6 +11,7 @@ import com.acme.cmdb.model.app.ModelService;
 import com.acme.cmdb.model.domain.AttrDef;
 import com.acme.cmdb.model.domain.CiType;
 import com.acme.cmdb.model.domain.RelType;
+import com.acme.cmdb.security.RequiresPermission;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -32,6 +33,7 @@ import java.util.stream.Collectors;
  */
 @RestController
 @RequestMapping("/api/v1/models")
+@RequiresPermission("model:read")
 public class ModelController {
 
     private final ModelService modelService;
@@ -41,6 +43,7 @@ public class ModelController {
     }
 
     @PostMapping("/types")
+    @RequiresPermission("model:write")
     @ResponseStatus(HttpStatus.CREATED)
     public CiTypeView createType(@RequestBody CreateTypeRequest request) {
         CiType type = modelService.createType(request.toCmd());
@@ -63,6 +66,7 @@ public class ModelController {
     }
 
     @PostMapping("/rel-types")
+    @RequiresPermission("model:write")
     @ResponseStatus(HttpStatus.CREATED)
     public RelTypeView createRelType(@RequestBody CreateRelTypeRequest request) {
         RelType relType = modelService.createRelType(request.toCmd());
@@ -78,6 +82,7 @@ public class ModelController {
     }
 
     @PostMapping("/validate")
+    @RequiresPermission("model:write")
     public ValidateResponse validate(@RequestBody ValidateRequest request) {
         modelService.validate(request.typeCode(), request.attrs());
         return new ValidateResponse(true, request.typeCode());

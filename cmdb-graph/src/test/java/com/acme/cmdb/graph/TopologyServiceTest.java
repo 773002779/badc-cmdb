@@ -89,6 +89,20 @@ class TopologyServiceTest {
     }
 
     @Test
+    void both_direction_preserves_stored_edge_orientation() {
+        repository.mergeRelation(new GraphEdge(UUID.randomUUID(), "DEPENDS_ON", c, a, "manual",
+                BigDecimal.ONE, Map.of(), Instant.now()));
+
+        TopologyView view = service.topology(new TopologyQuery(b, 2, "both", Set.of(), 500));
+
+        GraphEdge edge = view.edges().stream()
+                .filter(candidate -> "DEPENDS_ON".equals(candidate.type()))
+                .findFirst().orElseThrow();
+        assertThat(edge.srcId()).isEqualTo(c);
+        assertThat(edge.dstId()).isEqualTo(a);
+    }
+
+    @Test
     void truncates_when_over_limit() {
         TopologyView view = service.topology(new TopologyQuery(a, 2, "both", Set.of(), 2));
 

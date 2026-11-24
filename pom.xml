@@ -37,6 +37,8 @@
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
     <archunit.version>1.3.0</archunit.version>
+    <!-- Override with -Dsurefire.excludedGroups= to run the @Tag("perf") baseline. -->
+    <surefire.excludedGroups>perf</surefire.excludedGroups>
     <embedded-postgres.version>2.0.7</embedded-postgres.version>
     <embedded-postgres-binaries.version>16.16.0</embedded-postgres-binaries.version>
     <!-- Spring Boot 3.2.x manages Flyway 9.22.3, which officially supports
@@ -130,7 +132,7 @@
         <artifactId>maven-surefire-plugin</artifactId>
         <version>3.2.5</version>
         <configuration>
-          <excludedGroups>perf</excludedGroups>
+          <excludedGroups>${surefire.excludedGroups}</excludedGroups>
           <failIfNoSpecifiedTests>false</failIfNoSpecifiedTests>
         </configuration>
       </plugin>

@@ -54,6 +54,11 @@ public class FieldMasker {
                 view.source(), view.version(), view.createdAt(), view.updatedAt());
     }
 
+    /** Permission-filtered attribute map, used for history snapshots. */
+    public Map<String, Object> filter(String typeCode, Map<String, Object> attrs) {
+        return mask(typeCode, attrs).attrs();
+    }
+
     private Masked mask(String typeCode, Map<String, Object> attrs) {
         Set<String> sensitive = sensitiveCodes(typeCode);
         if (sensitive.isEmpty() || !containsAny(attrs, sensitive)) {

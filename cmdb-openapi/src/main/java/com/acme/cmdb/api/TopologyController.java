@@ -6,6 +6,7 @@ import com.acme.cmdb.graph.PathResult;
 import com.acme.cmdb.graph.TopologyQuery;
 import com.acme.cmdb.graph.TopologyService;
 import com.acme.cmdb.graph.TopologyView;
+import com.acme.cmdb.security.RequiresPermission;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -22,6 +23,7 @@ import java.util.UUID;
  */
 @RestController
 @RequestMapping("/api/v1/topology")
+@RequiresPermission("ci:read")
 public class TopologyController {
 
     private final TopologyService topologyService;

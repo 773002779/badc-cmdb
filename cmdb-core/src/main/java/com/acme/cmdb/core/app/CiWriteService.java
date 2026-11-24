@@ -387,8 +387,11 @@ public class CiWriteService {
         if (!newlyLocked.isEmpty()) {
             applyLocks(ciId, newlyLocked, operator, now);
         }
-        historyMapper.insert(CiHistory.of(ciId, CiHistory.CREATE, null,
-                ci.snapshot(typeCode, effectiveTags), operator, source, requestId, now));
+        Map<String, Object> snapshot = ci.snapshot(typeCode, effectiveTags);
+        historyMapper.insert(CiHistory.of(ciId, CiHistory.CREATE, null, snapshot, operator,
+                source, requestId, now));
+        // Task 10: every committed create/update is audited, not only lock changes.
+        pendingAudits.add(changeAudit(operator, "ci.create", ciId, null, snapshot, requestId));
         // A create has no prior lock set to diff against: the initial locks are
         // part of creation (ci_lock row + ci.lock audit), not a ci.updated delta.
         emitOutbox(ciId, 1L, OutboxEvent.EVENT_CI_CREATED, dataChanges, null, source,
@@ -459,6 +462,8 @@ public class CiWriteService {
         // matter whether the change is a data change, a lock change or both.
         historyMapper.insert(CiHistory.of(existing.id(), CiHistory.UPDATE, before, after,
                 operator, source, requestId, now));
+        pendingAudits.add(changeAudit(operator, "ci.update", existing.id(), before, after,
+                requestId));
         // Review N1/NB1: every write that changes the version emits exactly one
         // ci.updated event; the lock delta has its own `locks` array.
         emitOutbox(existing.id(), newVersion, OutboxEvent.EVENT_CI_UPDATED, dataChanges,
@@ -890,6 +895,14 @@ public class CiWriteService {
         afterJson.put("lockedAttrs", List.copyOf(after));
         return new AuditEntry(operator, AUDIT_LOCK, "ci", ciId.toString(),
                 Values.toJson(beforeJson), Values.toJson(afterJson), requestId);
+    }
+
+    /** FR-SEC-04: one audit entry per committed CI create/update with full snapshots. */
+    private static AuditEntry changeAudit(String operator, String action, UUID ciId,
+                                          Map<String, Object> before, Map<String, Object> after,
+                                          String requestId) {
+        return new AuditEntry(operator, action, "ci", ciId.toString(),
+                before == null ? null : Values.toJson(before), Values.toJson(after), requestId);
     }
 
     /**

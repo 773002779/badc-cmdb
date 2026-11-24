@@ -8,6 +8,7 @@ import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.stereotype.Repository;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -18,7 +19,7 @@ public class CloudAccountMapper {
 
     private static final String COLUMNS =
             "id, provider, account_id, alias, credential_cipher, credential_key_id, regions, "
-                    + "status, last_check_at, created_at";
+                    + "status, last_check_at, last_check_result, created_at";
 
     private static final RowMapper<CloudAccount> ROW_MAPPER = (rs, rowNum) -> new CloudAccount(
             rs.getLong("id"),
@@ -30,6 +31,7 @@ public class CloudAccountMapper {
             DiscoveryJson.readStringList(rs.getString("regions")),
             rs.getString("status"),
             DiscoveryJson.instant(rs, "last_check_at"),
+            DiscoveryJson.readMap(rs.getString("last_check_result")),
             DiscoveryJson.instant(rs, "created_at"));
 
     private final NamedParameterJdbcTemplate jdbc;
@@ -69,5 +71,44 @@ public class CloudAccountMapper {
     public List<CloudAccount> findActive() {
         return jdbc.query("SELECT " + COLUMNS + " FROM cloud_account WHERE status = 'active' "
                 + "ORDER BY id", Map.of(), ROW_MAPPER);
+    }
+
+    public List<CloudAccount> findAll() {
+        return jdbc.query("SELECT " + COLUMNS + " FROM cloud_account ORDER BY id", ROW_MAPPER);
+    }
+
+    public void update(long id, String alias, String credentialCipher, String credentialKeyId,
+                       List<String> regions, String status) {
+        jdbc.update("""
+                UPDATE cloud_account
+                   SET alias = :alias,
+                       credential_cipher = :credentialCipher,
+                       credential_key_id = :credentialKeyId,
+                       regions = CAST(:regions AS jsonb),
+                       status = :status
+                 WHERE id = :id
+                """, new MapSqlParameterSource()
+                .addValue("id", id)
+                .addValue("alias", alias)
+                .addValue("credentialCipher", credentialCipher)
+                .addValue("credentialKeyId", credentialKeyId)
+                .addValue("regions", DiscoveryJson.write(regions))
+                .addValue("status", status));
+    }
+
+    public void updateCheck(long id, Instant checkedAt, Map<String, Object> result) {
+        jdbc.update("""
+                UPDATE cloud_account
+                   SET last_check_at = :checkedAt,
+                       last_check_result = CAST(:result AS jsonb)
+                 WHERE id = :id
+                """, new MapSqlParameterSource()
+                .addValue("id", id)
+                .addValue("checkedAt", DiscoveryJson.timestamp(checkedAt))
+                .addValue("result", DiscoveryJson.write(result)));
+    }
+
+    public void delete(long id) {
+        jdbc.update("DELETE FROM cloud_account WHERE id = :id", Map.of("id", id));
     }
 }

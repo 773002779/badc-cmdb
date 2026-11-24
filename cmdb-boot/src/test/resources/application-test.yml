@@ -1,0 +1,5 @@
+# Test profile: the pre-Task-10 integration tests exercise the API without a
+# login. RbacAuditTest re-enables security explicitly.
+cmdb:
+  security:
+    enabled: false

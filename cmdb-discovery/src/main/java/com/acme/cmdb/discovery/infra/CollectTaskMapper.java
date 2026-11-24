@@ -81,6 +81,40 @@ public class CollectTaskMapper {
                 + "ORDER BY id", Map.of("accountId", accountId), ROW_MAPPER);
     }
 
+    public List<CollectTask> findAll() {
+        return jdbc.query("SELECT " + COLUMNS + " FROM collect_task ORDER BY id", ROW_MAPPER);
+    }
+
+    public int countByAccount(long accountId) {
+        Integer count = jdbc.queryForObject(
+                "SELECT count(*) FROM collect_task WHERE account_id = :accountId",
+                Map.of("accountId", accountId), Integer.class);
+        return count == null ? 0 : count;
+    }
+
+    public void update(long id, String mode, String cronExpr, boolean enabled,
+                       Map<String, Object> config) {
+        jdbc.update("""
+                UPDATE collect_task SET mode = :mode, cron_expr = :cronExpr, enabled = :enabled,
+                                        config = CAST(:config AS jsonb)
+                 WHERE id = :id
+                """, new MapSqlParameterSource()
+                .addValue("id", id)
+                .addValue("mode", mode)
+                .addValue("cronExpr", cronExpr)
+                .addValue("enabled", enabled)
+                .addValue("config", DiscoveryJson.write(config)));
+    }
+
+    public void setEnabled(long id, boolean enabled) {
+        jdbc.update("UPDATE collect_task SET enabled = :enabled WHERE id = :id",
+                Map.of("id", id, "enabled", enabled));
+    }
+
+    public void delete(long id) {
+        jdbc.update("DELETE FROM collect_task WHERE id = :id", Map.of("id", id));
+    }
+
     public void updateAfterRun(long id, Instant lastRunAt, Instant nextRunAt) {
         jdbc.update("UPDATE collect_task SET last_run_at = :lastRunAt, next_run_at = :nextRunAt "
                         + "WHERE id = :id",

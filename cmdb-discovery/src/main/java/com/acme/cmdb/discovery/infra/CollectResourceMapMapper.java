@@ -88,6 +88,12 @@ public class CollectResourceMapMapper {
                 Map.of("ciId", ciId.toString()), ROW_MAPPER).stream().findFirst();
     }
 
+    /** Removes the account's discovery bookkeeping; collected CIs are kept. */
+    public int deleteByAccount(long accountId) {
+        return jdbc.update("DELETE FROM collect_resource_map WHERE account_id = :accountId",
+                Map.of("accountId", accountId));
+    }
+
     public int countByScope(long accountId, String region, String resourceType) {
         Integer count = jdbc.queryForObject("SELECT count(*) FROM collect_resource_map "
                         + "WHERE account_id = :accountId AND region = :region "

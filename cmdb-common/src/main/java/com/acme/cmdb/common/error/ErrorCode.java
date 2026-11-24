@@ -12,6 +12,8 @@ public enum ErrorCode {
 
     /** Malformed or semantically invalid request payload. */
     INVALID_REQUEST("CMDB-4001", "Invalid request"),
+    /** Missing or expired credentials. */
+    UNAUTHORIZED("CMDB-4010", "Unauthorized"),
     /** Caller is authenticated but not allowed to perform the operation. */
     FORBIDDEN("CMDB-4030", "Forbidden"),
     /** Referenced resource does not exist. */

@@ -4,6 +4,9 @@ target/
 *.jar
 !mvnw.cmd
 
+# local dev harnesses / build logs
+build/
+
 # node
 node_modules/
 dist/

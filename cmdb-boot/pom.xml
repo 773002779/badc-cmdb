@@ -71,6 +71,13 @@
       <artifactId>archunit-junit5</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- In-process graph used by the tagged performance baseline. -->
+    <dependency>
+      <groupId>org.neo4j.test</groupId>
+      <artifactId>neo4j-harness</artifactId>
+      <version>5.26.0</version>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
 
   <build>

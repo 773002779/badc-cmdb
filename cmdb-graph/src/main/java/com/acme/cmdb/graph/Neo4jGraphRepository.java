@@ -131,59 +131,96 @@ public class Neo4jGraphRepository implements GraphRepository {
                     "limit must be within [1, " + TopologyQuery.MAX_LIMIT + "]: " + query.limit());
         }
         String pattern = switch (query.direction()) {
-            case "out" -> "-[*1.." + query.depth() + "]->";
-            case "in" -> "<-[*1.." + query.depth() + "]-";
-            case "both" -> "-[*1.." + query.depth() + "]-";
+            case "out" -> "(a)-[r]->(b)";
+            case "in" -> "(a)<-[r]-(b)";
+            case "both" -> "(a)-[r]-(b)";
             default -> throw new IllegalArgumentException(
                     "direction must be in/out/both: " + query.direction());
         };
-        String cypher = "MATCH p=(root:CI {id: $id})" + pattern + "(n:CI) "
-                + "WHERE size($relTypes) = 0 OR all(rel IN relationships(p) "
-                + "WHERE rel.type IN $relTypes) "
-                + "UNWIND relationships(p) AS r "
-                + "RETURN DISTINCT startNode(r).id AS src, endNode(r).id AS dst, "
-                + "r.type AS type, r.relationId AS relationId, r.source AS source, "
-                + "r.confidence AS confidence, r.props_json AS propsJson, "
-                + "r.valid_from AS validFrom "
+        String cypher = "MATCH (a:CI) WHERE a.id IN $ids "
+                + "MATCH " + pattern + " "
+                + "WHERE size($relTypes) = 0 OR type(r) IN $relTypes "
+                + "RETURN startNode(r).id AS src, endNode(r).id AS dst, type(r) AS type, "
+                + "r.relationId AS relationId, "
+                + "r.source AS source, r.confidence AS confidence, "
+                + "r.props_json AS propsJson, r.valid_from AS validFrom "
                 + "LIMIT $edgeLimit";
-        Map<String, Object> params = new LinkedHashMap<>();
-        params.put("id", query.rootId().toString());
-        params.put("relTypes", List.copyOf(query.relTypes()));
-        params.put("edgeLimit", query.limit() * 4 + 1);
+        int edgeBudget = query.limit() * 4 + 1;
+
         try (Session session = driver.session()) {
-            List<Record> records = session.executeRead(tx ->
-                    tx.run(cypher, params).list());
+            // Iterative breadth-first expansion instead of one variable-length
+            // MATCH. Enumerating every path to depth 3 explodes on a dense graph;
+            // expanding one frontier per round keeps the cost proportional to the
+            // returned edge budget and makes the P95 target achievable at 1M edges.
+            Set<UUID> visited = new LinkedHashSet<>();
+            visited.add(query.rootId());
+            List<UUID> frontier = List.of(query.rootId());
+            Map<String, GraphEdge> edges = new LinkedHashMap<>();
+            boolean truncated = false;
 
-            Set<UUID> nodeIds = new LinkedHashSet<>();
-            nodeIds.add(query.rootId());
-            List<GraphEdge> edges = new ArrayList<>();
-            for (Record record : records) {
-                UUID src = uuid(record.get("src"));
-                UUID dst = uuid(record.get("dst"));
-                nodeIds.add(src);
-                nodeIds.add(dst);
-                edges.add(new GraphEdge(uuid(record.get("relationId")),
-                        record.get("type").asString(null), src, dst,
-                        record.get("source").asString(null),
-                        decimal(record.get("confidence")),
-                        readProps(record.get("propsJson").asString(null)),
-                        instant(record.get("validFrom").asString(null))));
+            for (int depth = 1; depth <= query.depth() && !frontier.isEmpty(); depth++) {
+                int remaining = edgeBudget - edges.size();
+                if (remaining <= 0) {
+                    truncated = true;
+                    break;
+                }
+                Map<String, Object> params = new LinkedHashMap<>();
+                params.put("ids", frontier.stream().map(UUID::toString).toList());
+                params.put("relTypes", List.copyOf(query.relTypes()));
+                params.put("edgeLimit", remaining);
+                List<Record> records = session.executeRead(tx ->
+                        tx.run(cypher, params).list());
+                if (records.size() >= remaining) {
+                    truncated = true;
+                }
+
+                List<UUID> next = new ArrayList<>();
+                for (Record record : records) {
+                    UUID src = uuid(record.get("src"));
+                    UUID dst = uuid(record.get("dst"));
+                    UUID relationId = uuid(record.get("relationId"));
+                    GraphEdge edge = new GraphEdge(relationId,
+                            record.get("type").asString(null), src, dst,
+                            record.get("source").asString(null),
+                            decimal(record.get("confidence")),
+                            readProps(record.get("propsJson").asString(null)),
+                            instant(record.get("validFrom").asString(null)));
+                    edges.putIfAbsent(edgeKey(edge), edge);
+                    for (UUID node : List.of(src, dst)) {
+                        if (visited.contains(node)) {
+                            continue;
+                        }
+                        if (visited.size() >= query.limit()) {
+                            truncated = true;
+                            break;
+                        }
+                        visited.add(node);
+                        next.add(node);
+                    }
+                    if (truncated) {
+                        break;
+                    }
+                }
+                frontier = next;
+                if (truncated) {
+                    break;
+                }
             }
 
-            boolean truncated = nodeIds.size() > query.limit();
-            List<UUID> kept = new ArrayList<>(nodeIds);
-            if (truncated) {
-                kept = kept.subList(0, query.limit());
-            }
-            Set<UUID> keptSet = new LinkedHashSet<>(kept);
-            List<GraphEdge> visibleEdges = edges.stream()
-                    .filter(edge -> keptSet.contains(edge.srcId()) && keptSet.contains(edge.dstId()))
+            List<GraphEdge> visibleEdges = edges.values().stream()
+                    .filter(edge -> visited.contains(edge.srcId())
+                            && visited.contains(edge.dstId()))
                     .toList();
-            List<GraphNode> nodes = loadNodes(session, kept);
+            List<GraphNode> nodes = loadNodes(session, new ArrayList<>(visited));
             return new TopologyView(nodes, visibleEdges, truncated, false);
         } catch (Neo4jException | IllegalStateException e) {
             throw new GraphUnavailableException("Neo4j topology query failed", e);
         }
+    }
+
+    private static String edgeKey(GraphEdge edge) {
+        return edge.relationId() != null ? edge.relationId().toString()
+                : edge.srcId() + "|" + edge.dstId() + "|" + edge.type();
     }
 
     @Override
