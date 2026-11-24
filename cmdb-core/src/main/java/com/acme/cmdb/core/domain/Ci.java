@@ -47,6 +47,10 @@ public record Ci(
     public static final String STATUS_IN_USE = "in_use";
     public static final String DEFAULT_TENANT = "default";
 
+    /** Lifecycle states of API design 2.1; {@code deleted} is the soft-delete state. */
+    public static final java.util.Set<String> STATUSES = java.util.Set.of(
+            "plan", "in_use", "maintain", "idle", "offline", "archived", "deleted");
+
     public Ci {
         tenantId = tenantId == null ? DEFAULT_TENANT : tenantId;
         status = status == null ? STATUS_IN_USE : status;

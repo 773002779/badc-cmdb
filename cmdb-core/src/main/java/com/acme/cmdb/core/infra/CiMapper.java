@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -91,6 +92,106 @@ public class CiMapper {
                         + "WHERE type_id = :typeId AND unique_key = :uniqueKey "
                         + "AND deleted_at IS NULL",
                 params, ROW_MAPPER).stream().findFirst();
+    }
+
+    /**
+     * Keyset page of active CIs ordered by {@code (updated_at, id)} descending.
+     * Every argument is optional; tags are AND-combined. The caller asks for
+     * {@code limit + 1} rows to detect {@code has_more}.
+     */
+    public List<Ci> findPage(List<Long> typeIds, List<String> statuses, String env, Long ownerId,
+                             Long orgUnitId, Map<String, String> tags, String ip,
+                             String nameLike, Instant updatedSince, Instant cursorUpdatedAt,
+                             UUID cursorId, int limit) {
+        StringBuilder sql = new StringBuilder("SELECT " + COLUMNS + " FROM ci WHERE deleted_at IS NULL");
+        MapSqlParameterSource params = new MapSqlParameterSource();
+        if (typeIds != null && !typeIds.isEmpty()) {
+            sql.append(" AND type_id IN (:typeIds)");
+            params.addValue("typeIds", typeIds);
+        }
+        if (statuses != null && !statuses.isEmpty()) {
+            sql.append(" AND status IN (:statuses)");
+            params.addValue("statuses", statuses);
+        }
+        if (env != null) {
+            sql.append(" AND env = :env");
+            params.addValue("env", env);
+        }
+        if (ownerId != null) {
+            sql.append(" AND owner_id = :ownerId");
+            params.addValue("ownerId", ownerId);
+        }
+        if (orgUnitId != null) {
+            sql.append(" AND org_unit_id = :orgUnitId");
+            params.addValue("orgUnitId", orgUnitId);
+        }
+        appendTagFilters(sql, params, tags);
+        if (ip != null) {
+            sql.append(" AND EXISTS (SELECT 1 FROM jsonb_each_text(ci.attrs) e WHERE e.value = :ip)");
+            params.addValue("ip", ip);
+        }
+        if (nameLike != null) {
+            sql.append(" AND ci.name ILIKE :nameLike ESCAPE '\\'");
+            params.addValue("nameLike", "%" + escapeLike(nameLike) + "%");
+        }
+        appendIncrementalAndCursor(sql, params, updatedSince, cursorUpdatedAt, cursorId);
+        sql.append(" ORDER BY ci.updated_at DESC, ci.id DESC LIMIT :limit");
+        params.addValue("limit", limit);
+        return jdbc.query(sql.toString(), params, ROW_MAPPER);
+    }
+
+    /** Keyword search over name, unique key, tag values and attribute values. */
+    public List<Ci> search(String keyword, Instant cursorUpdatedAt, UUID cursorId, int limit) {
+        StringBuilder sql = new StringBuilder("SELECT " + COLUMNS + " FROM ci WHERE deleted_at IS NULL");
+        MapSqlParameterSource params = new MapSqlParameterSource();
+        sql.append(" AND (ci.name ILIKE :keyword ESCAPE '\\'")
+                .append(" OR ci.unique_key ILIKE :keyword ESCAPE '\\'")
+                .append(" OR EXISTS (SELECT 1 FROM ci_tag t WHERE t.ci_id = ci.id")
+                .append(" AND t.value ILIKE :keyword ESCAPE '\\')")
+                .append(" OR EXISTS (SELECT 1 FROM jsonb_each_text(ci.attrs) e")
+                .append(" WHERE e.value ILIKE :keyword ESCAPE '\\'))");
+        params.addValue("keyword", "%" + escapeLike(keyword) + "%");
+        appendIncrementalAndCursor(sql, params, null, cursorUpdatedAt, cursorId);
+        sql.append(" ORDER BY ci.updated_at DESC, ci.id DESC LIMIT :limit");
+        params.addValue("limit", limit);
+        return jdbc.query(sql.toString(), params, ROW_MAPPER);
+    }
+
+    private static void appendTagFilters(StringBuilder sql, MapSqlParameterSource params,
+                                         Map<String, String> tags) {
+        if (tags == null) {
+            return;
+        }
+        int index = 0;
+        for (Map.Entry<String, String> tag : tags.entrySet()) {
+            String alias = "t" + index;
+            sql.append(" AND EXISTS (SELECT 1 FROM ci_tag ").append(alias)
+                    .append(" WHERE ").append(alias).append(".ci_id = ci.id")
+                    .append(" AND ").append(alias).append(".key = :tagKey").append(index)
+                    .append(" AND ").append(alias).append(".value = :tagValue").append(index)
+                    .append(')');
+            params.addValue("tagKey" + index, tag.getKey());
+            params.addValue("tagValue" + index, tag.getValue());
+            index++;
+        }
+    }
+
+    private static void appendIncrementalAndCursor(StringBuilder sql, MapSqlParameterSource params,
+                                                   Instant updatedSince, Instant cursorUpdatedAt,
+                                                   UUID cursorId) {
+        if (updatedSince != null) {
+            sql.append(" AND ci.updated_at > :updatedSince");
+            params.addValue("updatedSince", timestamp(updatedSince));
+        }
+        if (cursorUpdatedAt != null && cursorId != null) {
+            sql.append(" AND (ci.updated_at, ci.id) < (:cursorUpdatedAt, CAST(:cursorId AS uuid))");
+            params.addValue("cursorUpdatedAt", timestamp(cursorUpdatedAt));
+            params.addValue("cursorId", cursorId.toString());
+        }
+    }
+
+    private static String escapeLike(String value) {
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
     }
 
     /**

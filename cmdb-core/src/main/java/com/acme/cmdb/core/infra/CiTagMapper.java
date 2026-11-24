@@ -5,6 +5,7 @@ import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -27,6 +28,22 @@ public class CiTagMapper {
                     tags.put(rs.getString("key"), rs.getString("value"));
                 });
         return tags;
+    }
+
+    /** Tags of several CIs in one round trip; CIs without tags are absent from the result. */
+    public Map<UUID, Map<String, String>> findByCiIds(Collection<UUID> ciIds) {
+        Map<UUID, Map<String, String>> byCi = new LinkedHashMap<>();
+        if (ciIds == null || ciIds.isEmpty()) {
+            return byCi;
+        }
+        jdbc.query("SELECT ci_id, key, value FROM ci_tag WHERE ci_id IN (:ciIds) ORDER BY ci_id, key",
+                Map.of("ciIds", ciIds),
+                rs -> {
+                    UUID ciId = rs.getObject("ci_id", UUID.class);
+                    byCi.computeIfAbsent(ciId, ignored -> new LinkedHashMap<>())
+                            .put(rs.getString("key"), rs.getString("value"));
+                });
+        return byCi;
     }
 
     public void upsert(CiTag tag) {
