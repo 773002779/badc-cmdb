@@ -1,0 +1,4 @@
+[
+  {"id": "subnet-1", "name": "prod-subnet", "cidr": "10.20.30.0/24",
+   "availability_zone": "cn-north-4a", "vpc_id": "vpc-1"}
+]

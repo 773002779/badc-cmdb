@@ -1,0 +1,6 @@
+[
+  {"id": "rds-1", "name": "order-db",
+   "datastore": {"type": "MySQL", "version": "8.0"},
+   "flavor_ref": "rds.mysql.n1.large.2", "port": 3306,
+   "private_ips": [{"addr": "10.20.30.50"}]}
+]

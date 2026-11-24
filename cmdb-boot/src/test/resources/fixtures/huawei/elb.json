@@ -1,0 +1,4 @@
+[
+  {"id": "elb-1", "name": "order-lb", "vip_address": "10.20.30.60",
+   "listeners": [{"protocol": "HTTP", "protocol_port": 80}]}
+]

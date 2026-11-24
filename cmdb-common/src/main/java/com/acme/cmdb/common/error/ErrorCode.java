@@ -25,7 +25,9 @@ public enum ErrorCode {
     /** Attribute payload violates the meta-model (required / type / enum / regex). */
     VALIDATION_FAILED("CMDB-4220", "Validation failed"),
     /** Unexpected server-side failure. */
-    INTERNAL_ERROR("CMDB-5001", "Internal error");
+    INTERNAL_ERROR("CMDB-5001", "Internal error"),
+    /** A cloud API or collector dependency is unavailable; the run is deferred. */
+    CLOUD_UNAVAILABLE("CMDB-5031", "Cloud provider unavailable");
 
     private final String code;
     private final String defaultMessage;

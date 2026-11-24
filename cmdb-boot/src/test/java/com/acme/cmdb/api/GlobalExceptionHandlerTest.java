@@ -21,6 +21,7 @@ class GlobalExceptionHandlerTest {
         assertThat(GlobalExceptionHandler.httpStatusOf("CMDB-4120")).isEqualTo(HttpStatus.PRECONDITION_FAILED);
         assertThat(GlobalExceptionHandler.httpStatusOf("CMDB-4220")).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
         assertThat(GlobalExceptionHandler.httpStatusOf("CMDB-5001")).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
+        assertThat(GlobalExceptionHandler.httpStatusOf("CMDB-5031")).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
         assertThat(GlobalExceptionHandler.httpStatusOf("CMDB-9999")).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
         assertThat(GlobalExceptionHandler.httpStatusOf(null)).isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
     }

@@ -1,0 +1,84 @@
+{
+  "cluster": {
+    "id": "cluster-uid-1",
+    "name": "prod-cluster",
+    "version": "v1.29.3",
+    "network_mode": "overlay"
+  },
+  "nodes": [
+    {
+      "metadata": {"name": "node-1", "uid": "node-uid-1"},
+      "status": {
+        "addresses": [{"type": "InternalIP", "address": "10.20.0.11"}],
+        "conditions": [{"type": "Ready", "status": "True"}],
+        "capacity": {"cpu": "16", "memory": "64Gi"},
+        "nodeInfo": {"kubeletVersion": "v1.29.3"}
+      }
+    }
+  ],
+  "namespaces": ["aaa"],
+  "workloads": [
+    {
+      "kind": "Deployment",
+      "metadata": {
+        "name": "order-api", "namespace": "aaa", "uid": "wl-uid-1",
+        "labels": {"app": "order-api"}
+      },
+      "spec": {
+        "replicas": 2,
+        "template": {"spec": {"containers": [{"image": "registry/order-api:1.2.3"}]}}
+      }
+    }
+  ],
+  "pods": [
+    {
+      "metadata": {
+        "name": "order-api-7d9f-abcde", "namespace": "aaa", "uid": "pod-uid-1",
+        "ownerReferences": [{"kind": "Deployment", "name": "order-api", "uid": "wl-uid-1"}]
+      },
+      "spec": {
+        "nodeName": "node-1",
+        "volumes": [{"name": "data", "persistentVolumeClaim": {"claimName": "order-data"}}]
+      },
+      "status": {"phase": "Running", "podIP": "10.20.1.11"}
+    },
+    {
+      "metadata": {
+        "name": "order-api-old", "namespace": "aaa", "uid": "pod-uid-old",
+        "ownerReferences": [{"kind": "Deployment", "name": "order-api", "uid": "wl-uid-1"}]
+      },
+      "spec": {"nodeName": "node-1"},
+      "status": {
+        "phase": "Succeeded", "podIP": "10.20.1.12",
+        "completionTime": "2020-01-01T00:00:00Z"
+      }
+    }
+  ],
+  "services": [
+    {
+      "metadata": {"name": "order-svc", "namespace": "aaa", "uid": "svc-uid-1"},
+      "spec": {
+        "type": "ClusterIP", "clusterIP": "10.20.2.10", "selector": {"app": "order-api"},
+        "ports": [{"port": 80, "targetPort": 8080, "protocol": "TCP"}]
+      }
+    }
+  ],
+  "ingresses": [
+    {
+      "metadata": {"name": "order-ing", "namespace": "aaa", "uid": "ing-uid-1"},
+      "spec": {
+        "rules": [{
+          "host": "order.example.com",
+          "http": {"paths": [{"backend": {"service": {"name": "order-svc"}}}]}
+        }]
+      }
+    }
+  ],
+  "pvcs": [
+    {
+      "metadata": {"name": "order-data", "namespace": "aaa", "uid": "pvc-uid-1"},
+      "spec": {"storageClassName": "csi-disk"},
+      "status": {"phase": "Bound", "capacity": {"storage": "100Gi"}}
+    }
+  ]
+}

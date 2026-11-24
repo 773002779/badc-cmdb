@@ -45,6 +45,7 @@ public class GlobalExceptionHandler {
             case "CMDB-4220" -> HttpStatus.UNPROCESSABLE_ENTITY;
             case "CMDB-4040" -> HttpStatus.NOT_FOUND;
             case "CMDB-4030" -> HttpStatus.FORBIDDEN;
+            case "CMDB-5030", "CMDB-5031" -> HttpStatus.SERVICE_UNAVAILABLE;
             case "CMDB-4001" -> HttpStatus.BAD_REQUEST;
             default -> HttpStatus.INTERNAL_SERVER_ERROR;
         };

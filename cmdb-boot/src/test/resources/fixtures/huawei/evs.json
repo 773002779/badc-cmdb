@@ -1,0 +1,4 @@
+[
+  {"id": "vol-1", "name": "prod-data", "size": 200, "volume_type": "SSD",
+   "attachments": [{"device": "/dev/sdb"}]}
+]

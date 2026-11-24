@@ -1,0 +1,25 @@
+[
+  {
+    "id": "i-1",
+    "name": "prod-01",
+    "status": "ACTIVE",
+    "flavor": {"id": "c6.large.2"},
+    "image": {"id": "img-centos-79"},
+    "availability_zone": "cn-north-4a",
+    "addresses": {
+      "vpc-1": [
+        {"addr": "10.20.30.40", "OS-EXT-IPS:type": "fixed"},
+        {"addr": "49.0.0.10", "OS-EXT-IPS:type": "floating"}
+      ]
+    },
+    "tags": [{"key": "system", "value": "aaa"}, {"key": "env", "value": "prod"}]
+  },
+  {
+    "id": "i-2",
+    "name": "prod-02",
+    "status": "SHUTOFF",
+    "addresses": {
+      "vpc-1": [{"addr": "10.20.30.41", "OS-EXT-IPS:type": "fixed"}]
+    }
+  }
+]
