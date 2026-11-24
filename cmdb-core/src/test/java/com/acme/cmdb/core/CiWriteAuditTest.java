@@ -71,19 +71,32 @@ class CiWriteAuditTest {
     private CoreFixtures fixtures;
     @Autowired
     private PlatformTransactionManager transactionManager;
+    @Autowired
+    @org.springframework.beans.factory.annotation.Qualifier("recordingAuditSink")
+    private RecordingAuditSink recordingAuditSink;
+    @Autowired
+    @org.springframework.beans.factory.annotation.Qualifier("extraAuditSink")
+    private RecordingAuditSink extraAuditSink;
 
     @BeforeEach
     void setUp() {
         fixtures.reset();
         fixtures.ensureHostType();
+        recordingAuditSink.clear();
+        extraAuditSink.clear();
     }
 
     @Test
-    void duplicate_audit_sink_beans_do_not_fail_the_write() {
+    void audit_fans_out_to_every_sink_even_with_duplicate_beans() {
         CiWriteResult created = service.write(lockWrite());
 
         assertThat(created.created()).isTrue();
         assertThat(lockMapper.findAttrCodes(created.ciId())).containsExactly("owner_id");
+        // Review NB3: every registered sink receives the entry (fan-out, no silent drop).
+        assertThat(recordingAuditSink.byAction("ci.lock")).hasSize(1);
+        assertThat(extraAuditSink.byAction("ci.lock")).hasSize(1);
+        assertThat(extraAuditSink.byAction("ci.lock").get(0))
+                .isEqualTo(recordingAuditSink.byAction("ci.lock").get(0));
     }
 
     @Test
@@ -141,10 +154,8 @@ class CiWriteAuditTest {
     static class TwoSinksConfig {
 
         @Bean
-        public AuditSink extraAuditSink() {
-            return entry -> {
-                // second sink, intentionally a no-op
-            };
+        public RecordingAuditSink extraAuditSink() {
+            return new RecordingAuditSink();
         }
     }
 }

@@ -302,6 +302,8 @@ class CiWriteServiceTest {
 
         assertThat(locked.version()).isEqualTo(2L);
         assertThat(locked.changes()).isEmpty();
+        assertThat(locked.lockChanges())
+                .containsExactly(new CiWriteResult.LockChange("owner_id", "add"));
         assertThat(lockMapper.findAttrCodes(created.ciId())).containsExactly("owner_id");
         assertThat(historyMapper.countByCi(created.ciId())).isEqualTo(2);
         CiHistory lockHistory = historyMapper.findByCi(created.ciId()).get(1);
@@ -321,6 +323,9 @@ class CiWriteServiceTest {
                 .containsExactly("ci.created", "ci.updated");
         assertThat(((Number) events.get(1).payload().get("version")).longValue()).isEqualTo(2L);
         assertThat((List<?>) events.get(1).payload().get("changes")).isEmpty();
+        List<?> locks = (List<?>) events.get(1).payload().get("locks");
+        assertThat(locks).singleElement()
+                .isEqualTo(Map.of("code", "owner_id", "action", "add"));
 
         // A collector that read the pre-lock state cannot overwrite the field.
         assertThatThrownBy(() -> service.write(cmd("cloud_api", attrs())
@@ -652,6 +657,53 @@ class CiWriteServiceTest {
                 .withExpectedVersion(0L)))
                 .isInstanceOf(CmdbException.class)
                 .extracting("code").isEqualTo("CMDB-4001");
+    }
+
+    @Test
+    void data_change_with_new_lock_writes_one_history_row_and_one_event() {
+        CiWriteResult created = service.write(cmd("agent", attrs("instance_id", "i-1",
+                "conf_owner", "alice")));
+
+        CiWriteResult result = service.write(cmd("manual", attrs("conf_owner", "carol"))
+                .withLockAttrs(List.of("owner_id")));
+
+        assertThat(result.version()).isEqualTo(2L);
+        assertThat(result.changes()).extracting(CiWriteResult.Change::field)
+                .containsExactly("attrs.conf_owner");
+        assertThat(result.lockChanges())
+                .containsExactly(new CiWriteResult.LockChange("owner_id", "add"));
+
+        // Review NB1: exactly ONE ci_history(update) row per version bump.
+        assertThat(historyMapper.countByCi(created.ciId())).isEqualTo(2);
+        CiHistory update = historyMapper.findByCi(created.ciId()).get(1);
+        assertThat(((Number) update.before().get("version")).longValue()).isEqualTo(1L);
+        assertThat(((Number) update.after().get("version")).longValue()).isEqualTo(2L);
+        assertThat(update.after()).containsEntry("attrs",
+                Map.of("instance_id", "i-1", "conf_owner", "carol"));
+
+        // One event for the new version, carrying both the data and lock deltas.
+        List<OutboxEvent> events = outboxMapper.findByAggregate(created.ciId().toString());
+        assertThat(events).hasSize(2);
+        OutboxEvent event = events.get(1);
+        assertThat(event.eventType()).isEqualTo("ci.updated");
+        assertThat(((Number) event.payload().get("version")).longValue()).isEqualTo(2L);
+        List<?> changes = (List<?>) event.payload().get("changes");
+        assertThat(changes).hasSize(1);
+        assertThat(changes).singleElement()
+                .satisfies(change -> assertThat(((Map<?, ?>) change).get("field"))
+                        .isEqualTo("attrs.conf_owner"));
+        List<?> locks = (List<?>) event.payload().get("locks");
+        assertThat(locks).singleElement()
+                .isEqualTo(Map.of("code", "owner_id", "action", "add"));
+        assertThat(lockMapper.findAttrCodes(created.ciId())).containsExactly("owner_id");
+    }
+
+    @Test
+    void unsupported_temporal_datetime_is_rejected() {
+        assertThatThrownBy(() -> service.write(cmd("agent", attrs("instance_id", "i-1",
+                "installed_at", java.time.LocalTime.NOON))))
+                .isInstanceOf(CmdbException.class)
+                .extracting("code").isEqualTo("CMDB-4220");
     }
 
     @Test

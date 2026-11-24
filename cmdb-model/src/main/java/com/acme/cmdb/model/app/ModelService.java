@@ -20,7 +20,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
-import java.time.temporal.TemporalAccessor;
+import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -426,7 +426,13 @@ public class ModelService {
                 }
                 return "expected a boolean";
             case AttrDef.TYPE_DATETIME:
-                if (value instanceof TemporalAccessor) {
+                // Only the canonical shapes are accepted: the write path persists
+                // datetime attributes in one canonical form (Instant.toString()),
+                // so an arbitrary TemporalAccessor (e.g. LocalTime) must not slip
+                // through validation (review NB4).
+                if (value instanceof Instant || value instanceof OffsetDateTime
+                        || value instanceof ZonedDateTime || value instanceof LocalDateTime
+                        || value instanceof LocalDate) {
                     return null;
                 }
                 if (value instanceof CharSequence text) {
@@ -474,12 +480,13 @@ public class ModelService {
     }
 
     private static boolean isIsoDateTime(String text) {
-        for (int attempt = 0; attempt < 4; attempt++) {
+        for (int attempt = 0; attempt < 5; attempt++) {
             try {
                 switch (attempt) {
                     case 0 -> Instant.parse(text);
                     case 1 -> OffsetDateTime.parse(text);
-                    case 2 -> LocalDateTime.parse(text);
+                    case 2 -> ZonedDateTime.parse(text);
+                    case 3 -> LocalDateTime.parse(text);
                     default -> LocalDate.parse(text);
                 }
                 return true;

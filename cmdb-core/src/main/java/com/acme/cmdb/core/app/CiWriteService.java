@@ -65,7 +65,10 @@ import java.util.UUID;
  *       I1-gap);</li>
  *   <li>persistence of {@code ci}, {@code ci_attr_version}, {@code ci_tag},
  *       {@code ci_history}, {@code ci_lock} and exactly one {@code outbox_event}
- *       row for every write that changes {@code version} (review N1).</li>
+ *       row for every write that changes {@code version}; exactly one
+ *       {@code ci_history(update)} row is written per version bump, and the lock
+ *       delta is carried by an {@code locks} array in the {@code ci.updated}
+ *       payload (reviews N1/NB1).</li>
  * </ol>
  *
  * <p>Idempotency: a write that produces no attribute/tag/core-column change and
@@ -316,6 +319,7 @@ public class CiWriteService {
             }
         }
         boolean locksChanged = !newlyLocked.isEmpty();
+        List<CiWriteResult.LockChange> lockChanges = lockChanges(locksBefore, locksAfter);
 
         if (locksChanged) {
             pendingAudits.add(lockAudit(operator, ciId, source, locksBefore, locksAfter, requestId));
@@ -337,12 +341,13 @@ public class CiWriteService {
         if (existing == null) {
             return create(ciId, type, typeCode, uniqueKey, source, operator, requestId, core,
                     effectiveAttrs, effectiveTags, resolvedProvenance, unappliedObservations,
-                    newlyLocked, skippedLocked, conflicts, dataChanges, pendingAudits, now);
+                    newlyLocked, lockChanges, skippedLocked, conflicts, dataChanges,
+                    pendingAudits, now);
         }
         return update(existing, typeCode, source, operator, requestId, core, effectiveAttrs,
                 effectiveTags, previousTags, resolvedValues, resolvedProvenance,
-                unappliedObservations, tagChanges, newlyLocked, locksChanged, skippedLocked,
-                conflicts, dataChanges, pendingAudits, now);
+                unappliedObservations, tagChanges, newlyLocked, locksChanged, lockChanges,
+                skippedLocked, conflicts, dataChanges, pendingAudits, now);
     }
 
     // ------------------------------------------------------------------
@@ -355,7 +360,9 @@ public class CiWriteService {
                                  Map<String, String> effectiveTags,
                                  Map<String, ResolvedAttr> resolvedProvenance,
                                  List<CiAttrVersion> unappliedObservations,
-                                 List<String> newlyLocked, List<String> skippedLocked,
+                                 List<String> newlyLocked,
+                                 List<CiWriteResult.LockChange> lockChanges,
+                                 List<String> skippedLocked,
                                  List<String> conflicts, List<CiWriteResult.Change> dataChanges,
                                  List<AuditEntry> pendingAudits, Instant now) {
         Ci ci = new Ci(ciId, Ci.DEFAULT_TENANT, type.id(), core.name(), uniqueKey, core.status(),
@@ -382,9 +389,12 @@ public class CiWriteService {
         }
         historyMapper.insert(CiHistory.of(ciId, CiHistory.CREATE, null,
                 ci.snapshot(typeCode, effectiveTags), operator, source, requestId, now));
-        emitOutbox(ciId, 1L, OutboxEvent.EVENT_CI_CREATED, dataChanges, source, now);
+        // A create has no prior lock set to diff against: the initial locks are
+        // part of creation (ci_lock row + ci.lock audit), not a ci.updated delta.
+        emitOutbox(ciId, 1L, OutboxEvent.EVENT_CI_CREATED, dataChanges, null, source, now);
         flushAudits(pendingAudits);
-        return new CiWriteResult(ciId, true, 1L, skippedLocked, conflicts, dataChanges);
+        return new CiWriteResult(ciId, true, 1L, skippedLocked, conflicts, dataChanges,
+                lockChanges);
     }
 
     private CiWriteResult update(Ci existing, String typeCode, String source, String operator,
@@ -396,8 +406,9 @@ public class CiWriteService {
                                  Map<String, ResolvedAttr> resolvedProvenance,
                                  List<CiAttrVersion> unappliedObservations,
                                  Map<String, String> tagChanges, List<String> newlyLocked,
-                                 boolean locksChanged, List<String> skippedLocked,
-                                 List<String> conflicts,
+                                 boolean locksChanged,
+                                 List<CiWriteResult.LockChange> lockChanges,
+                                 List<String> skippedLocked, List<String> conflicts,
                                  List<CiWriteResult.Change> dataChanges,
                                  List<AuditEntry> pendingAudits, Instant now) {
         if (dataChanges.isEmpty() && !locksChanged) {
@@ -406,7 +417,7 @@ public class CiWriteService {
             persistObservations(unappliedObservations);
             flushAudits(pendingAudits);
             return new CiWriteResult(existing.id(), false, existing.version(), skippedLocked,
-                    conflicts, List.of());
+                    conflicts, List.of(), List.of());
         }
 
         long newVersion = existing.version() + 1;
@@ -443,23 +454,17 @@ public class CiWriteService {
 
         Map<String, Object> before = existing.snapshot(typeCode, previousTags);
         Map<String, Object> after = updated.snapshot(typeCode, effectiveTags);
-        if (!dataChanges.isEmpty()) {
-            historyMapper.insert(CiHistory.of(existing.id(), CiHistory.UPDATE, before, after,
-                    operator, source, requestId, now));
-        }
-        if (locksChanged) {
-            // Review N3: the history document stays a CI snapshot; the lock delta
-            // lives in the ci.lock audit entry.
-            historyMapper.insert(CiHistory.of(existing.id(), CiHistory.UPDATE, before, after,
-                    operator, source, requestId, now));
-        }
-        // Review N1: every write that changes the version emits exactly one
-        // ci.updated event (a lock-only write has an empty change list).
-        emitOutbox(existing.id(), newVersion, OutboxEvent.EVENT_CI_UPDATED, dataChanges, source,
-                now);
+        // Review NB1: exactly one ci_history(update) row per version bump, no
+        // matter whether the change is a data change, a lock change or both.
+        historyMapper.insert(CiHistory.of(existing.id(), CiHistory.UPDATE, before, after,
+                operator, source, requestId, now));
+        // Review N1/NB1: every write that changes the version emits exactly one
+        // ci.updated event; the lock delta has its own `locks` array.
+        emitOutbox(existing.id(), newVersion, OutboxEvent.EVENT_CI_UPDATED, dataChanges,
+                lockChanges, source, now);
         flushAudits(pendingAudits);
         return new CiWriteResult(existing.id(), false, newVersion, skippedLocked, conflicts,
-                dataChanges);
+                dataChanges, lockChanges);
     }
 
     // ------------------------------------------------------------------
@@ -797,7 +802,9 @@ public class CiWriteService {
     }
 
     private void emitOutbox(UUID ciId, long version, String eventType,
-                            List<CiWriteResult.Change> changes, String source, Instant now) {
+                            List<CiWriteResult.Change> changes,
+                            List<CiWriteResult.LockChange> lockChanges, String source,
+                            Instant now) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("ciId", ciId.toString());
         payload.put("version", version);
@@ -806,8 +813,32 @@ public class CiWriteService {
             changeJson.add(change.toJson());
         }
         payload.put("changes", changeJson);
+        if (lockChanges != null) {
+            // Review NB1: the lock delta is part of the durable ci.updated payload.
+            List<Map<String, Object>> lockJson = new ArrayList<>(lockChanges.size());
+            for (CiWriteResult.LockChange lockChange : lockChanges) {
+                lockJson.add(lockChange.toJson());
+            }
+            payload.put("locks", lockJson);
+        }
         payload.put("source", source);
         outboxMapper.insert(OutboxEvent.ciEvent(ciId, Ci.DEFAULT_TENANT, eventType, payload, now));
+    }
+
+    private static List<CiWriteResult.LockChange> lockChanges(Set<String> before,
+                                                              Set<String> after) {
+        List<CiWriteResult.LockChange> changes = new ArrayList<>();
+        for (String code : after) {
+            if (!before.contains(code)) {
+                changes.add(new CiWriteResult.LockChange(code, CiWriteResult.LockChange.ADD));
+            }
+        }
+        for (String code : before) {
+            if (!after.contains(code)) {
+                changes.add(new CiWriteResult.LockChange(code, CiWriteResult.LockChange.REMOVE));
+            }
+        }
+        return changes;
     }
 
     private static AuditEntry skipAudit(String operator, UUID ciId, String source,
@@ -854,37 +885,44 @@ public class CiWriteService {
 
     /**
      * Registers the audit entries for after-commit delivery when a transaction is
-     * active, so a rolled-back write leaves no audit trail (review N5). A sink
-     * failure is logged and never fails the data write.
+     * active, so a rolled-back write leaves no audit trail (review N5). Every sink
+     * receives every entry (fan-out, review NB3); a sink failure is logged at
+     * ERROR and never fails the data write.
      */
     private void flushAudits(List<AuditEntry> audits) {
         if (audits.isEmpty()) {
             return;
         }
-        AuditSink sink = auditSinks.orderedStream().findFirst().orElse(null);
-        if (sink == null) {
+        List<AuditSink> sinks = auditSinks.orderedStream().toList();
+        if (sinks.isEmpty()) {
             return;
         }
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
                 public void afterCommit() {
-                    recordSafely(sink, audits);
+                    recordSafely(sinks, audits);
                 }
             });
         } else {
-            recordSafely(sink, audits);
+            recordSafely(sinks, audits);
         }
     }
 
-    private static void recordSafely(AuditSink sink, List<AuditEntry> audits) {
+    private static void recordSafely(List<AuditSink> sinks, List<AuditEntry> audits) {
         for (AuditEntry entry : audits) {
-            try {
-                sink.record(entry);
-            } catch (RuntimeException e) {
-                LOG.log(System.Logger.Level.WARNING,
-                        "Audit sink rejected entry " + entry.action() + " for " + entry.objectId(),
-                        e);
+            for (AuditSink sink : sinks) {
+                try {
+                    sink.record(entry);
+                } catch (RuntimeException e) {
+                    // Review NB2: the caller transaction is already committed here,
+                    // so a lost audit entry must at least be diagnosable.
+                    LOG.log(System.Logger.Level.ERROR,
+                            "Audit sink failed to record action=" + entry.action()
+                                    + " objectId=" + entry.objectId()
+                                    + "; the audit entry is lost (the write transaction is already committed)",
+                            e);
+                }
             }
         }
     }

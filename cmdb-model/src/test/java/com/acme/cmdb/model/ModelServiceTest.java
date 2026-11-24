@@ -25,6 +25,12 @@ import org.springframework.transaction.interceptor.TransactionInterceptor;
 
 import javax.sql.DataSource;
 import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.OffsetDateTime;
+import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -45,7 +51,7 @@ class ModelServiceTest {
 
     /** CI types created by these tests; they are removed before every test to stay order-independent. */
     private static final List<String> TEST_TYPE_CODES =
-            List.of("host", "api_svc", "api_child", "api_parent", "api_json");
+            List.of("host", "api_svc", "api_child", "api_parent", "api_json", "api_datetime");
 
     private static final List<String> TEST_REL_CODES = List.of("TEST_REL");
 
@@ -211,6 +217,29 @@ class ModelServiceTest {
 
         CmdbException exception = catchCmdbException(() -> service.validate("api_json", Map.of()));
         assertThat(detailsFields(exception)).containsEntry("config", "is required");
+    }
+
+    @Test
+    void datetime_accepts_only_canonical_shapes() {
+        service.createType(new CreateTypeCmd("api_datetime", "时间类型", null, null, null,
+                List.of(new AttrDefCmd("ts", "时间", "datetime", true))));
+
+        // Review NB4: only shapes the write path can persist in canonical form.
+        service.validate("api_datetime", Map.of("ts", Instant.parse("2026-10-19T13:20:00Z")));
+        service.validate("api_datetime", Map.of("ts", OffsetDateTime.parse("2026-10-19T13:20:00+08:00")));
+        service.validate("api_datetime", Map.of("ts", ZonedDateTime.parse("2026-10-19T13:20:00+08:00[Asia/Shanghai]")));
+        service.validate("api_datetime", Map.of("ts", LocalDateTime.parse("2026-10-19T13:20:00")));
+        service.validate("api_datetime", Map.of("ts", LocalDate.parse("2026-10-19")));
+        service.validate("api_datetime", Map.of("ts", "2026-10-19T13:20:00Z"));
+
+        CmdbException localTime = catchCmdbException(
+                () -> service.validate("api_datetime", Map.of("ts", LocalTime.NOON)));
+        assertThat(localTime.code()).isEqualTo("CMDB-4220");
+        assertThat(detailsFields(localTime)).containsKey("ts");
+
+        CmdbException badText = catchCmdbException(
+                () -> service.validate("api_datetime", Map.of("ts", "not-a-datetime")));
+        assertThat(detailsFields(badText)).containsEntry("ts", "expected an ISO-8601 datetime");
     }
 
     @Test
