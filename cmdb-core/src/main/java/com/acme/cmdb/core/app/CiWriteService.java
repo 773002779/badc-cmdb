@@ -391,7 +391,8 @@ public class CiWriteService {
                 ci.snapshot(typeCode, effectiveTags), operator, source, requestId, now));
         // A create has no prior lock set to diff against: the initial locks are
         // part of creation (ci_lock row + ci.lock audit), not a ci.updated delta.
-        emitOutbox(ciId, 1L, OutboxEvent.EVENT_CI_CREATED, dataChanges, null, source, now);
+        emitOutbox(ciId, 1L, OutboxEvent.EVENT_CI_CREATED, dataChanges, null, source,
+                typeCode, ci, now);
         flushAudits(pendingAudits);
         return new CiWriteResult(ciId, true, 1L, skippedLocked, conflicts, dataChanges,
                 lockChanges);
@@ -461,7 +462,7 @@ public class CiWriteService {
         // Review N1/NB1: every write that changes the version emits exactly one
         // ci.updated event; the lock delta has its own `locks` array.
         emitOutbox(existing.id(), newVersion, OutboxEvent.EVENT_CI_UPDATED, dataChanges,
-                lockChanges, source, now);
+                lockChanges, source, typeCode, updated, now);
         flushAudits(pendingAudits);
         return new CiWriteResult(existing.id(), false, newVersion, skippedLocked, conflicts,
                 dataChanges, lockChanges);
@@ -804,10 +805,18 @@ public class CiWriteService {
     private void emitOutbox(UUID ciId, long version, String eventType,
                             List<CiWriteResult.Change> changes,
                             List<CiWriteResult.LockChange> lockChanges, String source,
-                            Instant now) {
+                            String typeCode, Ci ci, Instant now) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("ciId", ciId.toString());
         payload.put("version", version);
+        // Node projection fields: the graph projector must not have to read PG
+        // per event, and the payload carries the state of *this* version so a
+        // delayed older event can be rejected by the graph's version guard.
+        payload.put("type", typeCode);
+        payload.put("name", ci.name());
+        payload.put("status", ci.status());
+        payload.put("env", ci.env());
+        payload.put("updatedAt", ci.updatedAt() == null ? now.toString() : ci.updatedAt().toString());
         List<Map<String, Object>> changeJson = new ArrayList<>(changes.size());
         for (CiWriteResult.Change change : changes) {
             changeJson.add(change.toJson());

@@ -35,7 +35,7 @@ import java.util.UUID;
  * or field masking; both belong to the web/security layers.</p>
  */
 @Service
-public class CiQueryService {
+public class CiQueryService implements CiProjectionSource {
 
     public static final int DEFAULT_PAGE_SIZE = 20;
     public static final int MAX_PAGE_SIZE = 200;
@@ -83,6 +83,22 @@ public class CiQueryService {
                 cursor == null ? null : cursor.updatedAt(),
                 cursor == null ? null : cursor.id(), pageSize + 1);
         return toPage(rows, pageSize);
+    }
+
+    /**
+     * Streams every live CI in pages (graph rebuild). Uses the same keyset
+     * pagination as the API so a rebuild never holds a transaction open across
+     * the whole table.
+     */
+    @Override
+    public void forEachCi(java.util.function.Consumer<CiSummary> consumer) {
+        Objects.requireNonNull(consumer, "consumer");
+        String cursor = null;
+        do {
+            CiPage page = list(CiQuery.empty(), new CursorPage(cursor, MAX_PAGE_SIZE));
+            page.items().forEach(consumer);
+            cursor = page.nextCursor();
+        } while (cursor != null);
     }
 
     /** @throws CmdbException {@code CMDB-4040} when the CI does not exist or is deleted */

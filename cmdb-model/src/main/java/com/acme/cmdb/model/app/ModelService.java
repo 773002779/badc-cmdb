@@ -227,6 +227,16 @@ public class ModelService {
         return relTypeMapper.findAll();
     }
 
+    /**
+     * @throws CmdbException {@code CMDB-4040} when the relation type does not exist
+     */
+    public RelType getRelType(String code) {
+        String relCode = requireText(code, "relTypeCode");
+        return relTypeMapper.findByCode(relCode)
+                .orElseThrow(() -> new CmdbException(ErrorCode.NOT_FOUND,
+                        "Relation type not found: " + relCode));
+    }
+
     // ------------------------------------------------------------------
     // Validation
     // ------------------------------------------------------------------

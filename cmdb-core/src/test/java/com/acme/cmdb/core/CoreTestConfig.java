@@ -3,6 +3,7 @@ package com.acme.cmdb.core;
 import com.acme.cmdb.common.audit.AuditSink;
 import com.acme.cmdb.core.app.AuthorityResolver;
 import com.acme.cmdb.core.app.CiWriteService;
+import com.acme.cmdb.core.app.RelationService;
 import com.acme.cmdb.core.app.UniqueKeyBuilder;
 import com.acme.cmdb.core.infra.CiAttrVersionMapper;
 import com.acme.cmdb.core.infra.CiHistoryMapper;
@@ -11,6 +12,8 @@ import com.acme.cmdb.core.infra.CiMapper;
 import com.acme.cmdb.core.infra.CiTagMapper;
 import com.acme.cmdb.core.infra.OutboxMapper;
 import com.acme.cmdb.core.infra.ReconcileConflictMapper;
+import com.acme.cmdb.core.infra.RelationHistoryMapper;
+import com.acme.cmdb.core.infra.RelationMapper;
 import com.acme.cmdb.model.app.ModelService;
 import com.acme.cmdb.model.infra.AttrDefMapper;
 import com.acme.cmdb.model.infra.CiTypeMapper;
@@ -118,6 +121,25 @@ public class CoreTestConfig {
     @Bean
     public OutboxMapper outboxMapper(NamedParameterJdbcTemplate jdbc) {
         return new OutboxMapper(jdbc);
+    }
+
+    @Bean
+    public RelationMapper relationMapper(NamedParameterJdbcTemplate jdbc) {
+        return new RelationMapper(jdbc);
+    }
+
+    @Bean
+    public RelationHistoryMapper relationHistoryMapper(NamedParameterJdbcTemplate jdbc) {
+        return new RelationHistoryMapper(jdbc);
+    }
+
+    @Bean
+    public RelationService relationService(ModelService modelService, CiMapper ciMapper,
+                                           RelationMapper relationMapper,
+                                           RelationHistoryMapper relationHistoryMapper,
+                                           OutboxMapper outboxMapper) {
+        return new RelationService(modelService, ciMapper, relationMapper, relationHistoryMapper,
+                outboxMapper);
     }
 
     @Bean

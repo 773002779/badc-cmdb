@@ -27,8 +27,11 @@ public record OutboxEvent(
         Instant sentAt) {
 
     public static final String AGGREGATE_CI = "ci";
+    public static final String AGGREGATE_RELATION = "relation";
     public static final String EVENT_CI_CREATED = "ci.created";
     public static final String EVENT_CI_UPDATED = "ci.updated";
+    public static final String EVENT_RELATION_CREATED = "relation.created";
+    public static final String EVENT_RELATION_EXPIRED = "relation.expired";
     public static final String STATUS_PENDING = "pending";
 
     public OutboxEvent {
@@ -46,5 +49,11 @@ public record OutboxEvent(
                                       Map<String, Object> payload, Instant createdAt) {
         return new OutboxEvent(null, UUID.randomUUID(), tenantId, AGGREGATE_CI, ciId.toString(),
                 eventType, payload, STATUS_PENDING, 0, createdAt, null);
+    }
+
+    public static OutboxEvent relationEvent(UUID relationId, String eventType,
+                                            Map<String, Object> payload, Instant createdAt) {
+        return new OutboxEvent(null, UUID.randomUUID(), Ci.DEFAULT_TENANT, AGGREGATE_RELATION,
+                relationId.toString(), eventType, payload, STATUS_PENDING, 0, createdAt, null);
     }
 }

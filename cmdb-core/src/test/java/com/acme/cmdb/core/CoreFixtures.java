@@ -39,6 +39,10 @@ public class CoreFixtures {
         jdbc.execute("DELETE FROM outbox_event WHERE aggregate_id IN "
                 + "(SELECT id::text FROM ci WHERE type_id IN "
                 + "(SELECT id FROM ci_type WHERE code = '" + TYPE_CODE + "'))");
+        jdbc.execute("DELETE FROM relation_history WHERE relation_id IN (SELECT id FROM relation "
+                + "WHERE src_id IN (" + ciOfTestType + ") OR dst_id IN (" + ciOfTestType + "))");
+        jdbc.execute("DELETE FROM relation WHERE src_id IN (" + ciOfTestType + ") "
+                + "OR dst_id IN (" + ciOfTestType + ")");
         jdbc.execute("DELETE FROM reconcile_conflict WHERE ci_id IN (" + ciOfTestType + ")");
         jdbc.execute("DELETE FROM ci_attr_version WHERE ci_id IN (" + ciOfTestType + ")");
         jdbc.execute("DELETE FROM ci_history WHERE ci_id IN (" + ciOfTestType + ")");

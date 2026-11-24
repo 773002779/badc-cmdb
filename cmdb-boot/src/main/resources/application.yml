@@ -12,6 +12,12 @@ spring:
     enabled: true
     locations: classpath:db/migration
 
+cmdb:
+  graph:
+    uri: ${CMDB_NEO4J_URI:bolt://localhost:7687}
+    username: ${CMDB_NEO4J_USER:neo4j}
+    password: ${CMDB_NEO4J_PASSWORD:neo4j}
+
 management:
   endpoints:
     web:
@@ -20,3 +26,8 @@ management:
   endpoint:
     health:
       enabled: true
+  health:
+    # The graph is a projection, not a source of truth: a graph outage must
+    # degrade topology queries, never mark the whole service DOWN.
+    neo4j:
+      enabled: false
