@@ -73,13 +73,16 @@ public class CollectService {
     private final CiQueryService ciQueryService;
     private final RelationService relationService;
     private final UniqueKeyBuilder uniqueKeyBuilder;
+    private final CloudCredentialReader credentialReader;
     private final Map<String, CloudConnector> connectors;
 
     public CollectService(CloudAccountMapper accountMapper, CollectTaskMapper taskMapper,
                           CollectRunMapper runMapper, CollectCursorMapper cursorMapper,
                           CollectResourceMapMapper resourceMapMapper, CiWriteService ciWriteService,
                           CiQueryService ciQueryService, RelationService relationService,
-                          UniqueKeyBuilder uniqueKeyBuilder, List<CloudConnector> connectors) {
+                          UniqueKeyBuilder uniqueKeyBuilder,
+                          CloudCredentialReader credentialReader,
+                          List<CloudConnector> connectors) {
         this.accountMapper = accountMapper;
         this.taskMapper = taskMapper;
         this.runMapper = runMapper;
@@ -89,6 +92,7 @@ public class CollectService {
         this.ciQueryService = ciQueryService;
         this.relationService = relationService;
         this.uniqueKeyBuilder = uniqueKeyBuilder;
+        this.credentialReader = credentialReader;
         this.connectors = connectors.stream().collect(Collectors.toMap(
                 CloudConnector::provider, connector -> connector, (left, right) -> {
                     throw new IllegalStateException("Duplicate connector for provider "
@@ -147,13 +151,20 @@ public class CollectService {
                                        CloudAccount account, String region, String cursor) {
         int attempts = intConfig(task.config(), "retry_attempts", DEFAULT_RETRY_ATTEMPTS);
         long delayMillis = longConfig(task.config(), "retry_delay_ms", 0);
+        Map<String, String> credentials;
+        try {
+            credentials = credentialReader.read(account);
+        } catch (RuntimeException e) {
+            throw new CmdbException(ErrorCode.CLOUD_UNAVAILABLE,
+                    "Cannot decrypt credentials of account " + account.id(), null, e);
+        }
         RuntimeException last = null;
         for (int attempt = 1; attempt <= attempts; attempt++) {
             AtomicReference<String> nextCursor = new AtomicReference<>(cursor);
             try {
                 CollectContext ctx = new CollectContext(task.id(), account.id(),
                         account.provider(), account.accountId(), region, task.resourceType(),
-                        task.mode(), cursor, task.config(), nextCursor::set);
+                        task.mode(), cursor, task.config(), nextCursor::set, credentials);
                 List<RawResource> resources = connector.list(ctx)
                         .filter(Objects::nonNull)
                         .toList();

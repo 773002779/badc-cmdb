@@ -3,3 +3,16 @@
 cmdb:
   security:
     enabled: false
+  discovery:
+    # Tests inject fixture/fake connectors; keep the production adapters out.
+    huawei:
+      enabled: false
+    k8s:
+      enabled: false
+    # No daily cloud reconciliation during tests.
+    reconcile:
+      enabled: false
+  graph:
+    # Unit/integration tests without a Neo4j server must not poll the outbox.
+    projection:
+      enabled: false

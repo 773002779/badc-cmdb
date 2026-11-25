@@ -1,5 +1,8 @@
 package com.acme.cmdb.discovery.app;
 
+import com.fasterxml.jackson.databind.PropertyNamingStrategies;
+import com.fasterxml.jackson.databind.annotation.JsonNaming;
+
 import java.util.List;
 
 /**
@@ -7,6 +10,7 @@ import java.util.List;
  * CMDB manages. {@code missingInCmdb} are cloud resources not managed yet;
  * {@code extraInCmdb} are rows the cloud no longer returns.
  */
+@JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
 public record ReconcileReport(
         long accountId,
         String region,
@@ -20,6 +24,7 @@ public record ReconcileReport(
         types = types == null ? List.of() : List.copyOf(types);
     }
 
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     public record TypeReport(
             String resourceType,
             int cloud,

@@ -4,8 +4,8 @@ import com.acme.cmdb.discovery.spi.CollectContext;
 import com.fasterxml.jackson.databind.JsonNode;
 
 /**
- * Adapter over the Kubernetes API (fabric8/watch in production). One call
- * returns a consistent snapshot of the cluster for the M1 collection run.
+ * Read-only adapter over the Kubernetes API. One call returns a consistent
+ * snapshot of the cluster for the M1 collection run, using list calls only.
  */
 public interface K8sApi {
 

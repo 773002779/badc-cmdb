@@ -17,6 +17,12 @@ public class DiscoveryProperties {
     /** When true, providers also perform a real network probe during the test. */
     private boolean liveProbe = false;
     private int liveProbeTimeoutSeconds = 5;
+    /** Provider list page size; Huawei allows up to 1000. */
+    private int apiPageSize = 100;
+    /** Safety cap on pages per service per run. */
+    private int apiMaxPages = 100;
+    /** Retries for 429/5xx and transport failures inside one list call. */
+    private int apiRetries = 2;
 
     public String getCredentialKey() {
         return credentialKey;
@@ -56,5 +62,29 @@ public class DiscoveryProperties {
 
     public void setLiveProbeTimeoutSeconds(int liveProbeTimeoutSeconds) {
         this.liveProbeTimeoutSeconds = liveProbeTimeoutSeconds;
+    }
+
+    public int getApiPageSize() {
+        return apiPageSize;
+    }
+
+    public void setApiPageSize(int apiPageSize) {
+        this.apiPageSize = apiPageSize;
+    }
+
+    public int getApiMaxPages() {
+        return apiMaxPages;
+    }
+
+    public void setApiMaxPages(int apiMaxPages) {
+        this.apiMaxPages = apiMaxPages;
+    }
+
+    public int getApiRetries() {
+        return apiRetries;
+    }
+
+    public void setApiRetries(int apiRetries) {
+        this.apiRetries = apiRetries;
     }
 }

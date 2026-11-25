@@ -101,8 +101,7 @@ class CloudAccountFlowTest extends PostgresTestBase {
         @SuppressWarnings("unchecked")
         Map<String, String> credentials = new LinkedHashMap<>(
                 (Map<String, String>) tampered.get("credentials"));
-        credentials.put("secret_key", "DIFFERENT-SECRET-KEY-012345678901234567890");
-        tampered.put("credentials", credentials);
+        credentials.put("secret_key", "DIFFERENT-SECRET-KEY-012345678901234567890");        tampered.put("credentials", credentials);
 
         ResponseEntity<Map> response = rest.postForEntity("/api/v1/discovery/cloud-accounts",
                 tampered, Map.class);
@@ -137,7 +136,8 @@ class CloudAccountFlowTest extends PostgresTestBase {
         body.put("regions", List.of("cn-north-4"));
         body.put("credentials", new LinkedHashMap<>(Map.of(
                 "access_key", "AKIAIOSFODNN7EXAMPLE",
-                "secret_key", "SECRET-SHOULD-NOT-LEAK-012345678901234567890")));
+                "secret_key", "SECRET-SHOULD-NOT-LEAK-012345678901234567890",
+                "project_id", "0123456789abcdef0123456789abcdef")));
         if (testToken != null) {
             body.put("test_token", testToken);
         }

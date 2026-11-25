@@ -33,14 +33,17 @@ public class ReconcileService {
     private final CloudAccountMapper accountMapper;
     private final CollectTaskMapper taskMapper;
     private final CollectResourceMapMapper resourceMapMapper;
+    private final CloudCredentialReader credentialReader;
     private final Map<String, CloudConnector> connectors;
 
     public ReconcileService(CloudAccountMapper accountMapper, CollectTaskMapper taskMapper,
                             CollectResourceMapMapper resourceMapMapper,
+                            CloudCredentialReader credentialReader,
                             List<CloudConnector> connectors) {
         this.accountMapper = accountMapper;
         this.taskMapper = taskMapper;
         this.resourceMapMapper = resourceMapMapper;
+        this.credentialReader = credentialReader;
         this.connectors = connectors.stream().collect(Collectors.toMap(
                 CloudConnector::provider, connector -> connector, (left, right) -> left,
                 LinkedHashMap::new));
@@ -57,6 +60,7 @@ public class ReconcileService {
         String scopeRegion = region == null || region.isBlank()
                 ? (account.regions().isEmpty() ? "default" : account.regions().get(0))
                 : region;
+        Map<String, String> credentials = credentialReader.read(account);
 
         List<ReconcileReport.TypeReport> types = new ArrayList<>();
         int cloudTotal = 0;
@@ -73,7 +77,7 @@ public class ReconcileService {
                 CollectContext ctx = new CollectContext(task.id(), account.id(),
                         account.provider(), account.accountId(), scopeRegion, task.resourceType(),
                         task.mode(), null, task.config(), ignored -> {
-                });
+                }, credentials);
                 cloudIds = connector.list(ctx).map(RawResource::resourceId)
                         .collect(Collectors.toCollection(LinkedHashSet::new));
             } catch (RuntimeException e) {

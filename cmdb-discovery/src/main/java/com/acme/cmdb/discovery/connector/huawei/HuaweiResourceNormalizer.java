@@ -68,9 +68,12 @@ public class HuaweiResourceNormalizer {
             case "eip" -> {
                 attrs.put("eip_id", id);
                 attrs.put("address", unknown(text(node, "publicip_address", "public_ip_address")));
-                String boundTo = text(node, "port_id", "instance_id", "bound_to");
+                // The adapter resolves Huawei's port_id to the bound instance;
+                // use the resolved id only, never the raw port id (a dangling
+                // edge would otherwise appear for unbound or ELB-backed EIPs).
+                String boundTo = text(node, "instance_id", "bound_to");
                 attrs.put("bound_to", unknown(boundTo));
-                if (boundTo != null && boundTo.startsWith("i-")) {
+                if (boundTo != null) {
                     relations.add(RawRelation.of("CONNECTS_TO", "eip", id, "cloud_host", boundTo));
                 }
             }

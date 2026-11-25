@@ -65,6 +65,8 @@ class CollectServiceTest extends PostgresTestBase {
     private CiQueryService ciQueryService;
     @Autowired
     private JdbcTemplate jdbc;
+    @Autowired
+    private com.acme.cmdb.discovery.app.CredentialCipher cipher;
 
     private long accountId;
     private long taskId;
@@ -74,7 +76,7 @@ class CollectServiceTest extends PostgresTestBase {
         reset();
         connector.reset();
         accountId = accountMapper.insert(new CloudAccount(0, PROVIDER, ACCOUNT, "fake account",
-                "cipher", null, List.of(REGION), "active", null, null));
+                cipher.encrypt("{}"), null, List.of(REGION), "active", null, null));
         taskId = taskMapper.insert(new CollectTask(0, accountId, TYPE, "full", null, true,
                 Map.of("env", "prod", "region", REGION), null, null, null));
     }

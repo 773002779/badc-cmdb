@@ -3,18 +3,15 @@ package com.acme.cmdb.discovery.connector.k8s;
 import com.acme.cmdb.discovery.spi.CloudConnector;
 import com.acme.cmdb.discovery.spi.CollectContext;
 import com.acme.cmdb.discovery.spi.RawResource;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
-import org.springframework.stereotype.Component;
 
 import java.util.stream.Stream;
 
 /**
  * Kubernetes connector (M1 Task 9): one snapshot per run, normalized to
  * cluster/node/workload/pod/service/ingress/PVC CIs and ownerRef/selector
- * relations. The bean exists only when a {@link K8sApi} adapter is configured.
+ * relations. {@code DiscoveryConnectorConfiguration} wires the real adapter;
+ * tests instantiate it with a fixture adapter.
  */
-@Component
-@ConditionalOnBean(K8sApi.class)
 public class K8sConnector implements CloudConnector {
 
     private final K8sApi api;

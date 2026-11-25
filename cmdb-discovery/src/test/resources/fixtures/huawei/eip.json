@@ -1,4 +1,4 @@
 [
-  {"id": "eip-1", "publicip_address": "49.0.0.10", "port_id": "i-1",
+  {"id": "eip-1", "publicip_address": "49.0.0.10", "instance_id": "i-1",
    "tags": [{"key": "env", "value": "prod"}]}
 ]

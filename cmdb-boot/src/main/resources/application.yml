@@ -25,10 +25,29 @@ cmdb:
     # Real network probe is opt-in because CI/offline environments have no cloud egress.
     live-probe: ${CMDB_LIVE_PROBE:false}
     live-probe-timeout-seconds: ${CMDB_LIVE_PROBE_TIMEOUT:5}
+    api-page-size: ${CMDB_API_PAGE_SIZE:100}
+    api-max-pages: ${CMDB_API_MAX_PAGES:100}
+    api-retries: ${CMDB_API_RETRIES:2}
+    huawei:
+      enabled: ${CMDB_HUAWEI_ENABLED:true}
+    k8s:
+      enabled: ${CMDB_K8S_ENABLED:true}
+    reconcile:
+      # Daily cloud-vs-CMDB reconciliation (FR-DIS-13).
+      enabled: ${CMDB_RECONCILE_ENABLED:true}
+      cron: ${CMDB_RECONCILE_CRON:0 30 2 * * *}
   graph:
     uri: ${CMDB_NEO4J_URI:bolt://localhost:7687}
     username: ${CMDB_NEO4J_USER:neo4j}
     password: ${CMDB_NEO4J_PASSWORD:neo4j}
+    # Outbox -> Neo4j projection. M1 polls PostgreSQL; Kafka consumption in M3
+    # reuses the same projector.
+    projection:
+      enabled: ${CMDB_GRAPH_PROJECTION_ENABLED:true}
+      interval-ms: ${CMDB_GRAPH_PROJECTION_INTERVAL_MS:2000}
+      batch-size: ${CMDB_GRAPH_PROJECTION_BATCH_SIZE:200}
+      max-batches-per-tick: ${CMDB_GRAPH_PROJECTION_MAX_BATCHES:10}
+      max-retries: ${CMDB_GRAPH_PROJECTION_MAX_RETRIES:20}
 
 management:
   endpoints:

@@ -4,8 +4,6 @@ import com.acme.cmdb.discovery.spi.CloudConnector;
 import com.acme.cmdb.discovery.spi.CollectContext;
 import com.acme.cmdb.discovery.spi.RawResource;
 import com.fasterxml.jackson.databind.JsonNode;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
-import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -14,11 +12,9 @@ import java.util.stream.Stream;
 /**
  * Huawei Cloud connector (M1 Task 8). It normalizes the eight M1 resource
  * services into unified CI types; the SDK/network details live behind
- * {@link HuaweiApi}. The bean only exists when a {@code HuaweiApi} bean is
- * configured, so a fixture-only or no-cloud deployment stays clean.
+ * {@link HuaweiApi}. {@code DiscoveryConnectorConfiguration} wires the real
+ * adapter; tests instantiate it with a fixture adapter.
  */
-@Component
-@ConditionalOnBean(HuaweiApi.class)
 public class HuaweiConnector implements CloudConnector {
 
     public static final List<String> RESOURCE_TYPES = List.of(

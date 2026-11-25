@@ -1601,6 +1601,7 @@ async function viewDiscovery(page) {
         <div class="account-foot">
           <button class="btn btn-sm" data-test="${account.id}">${ic('refresh', 14)} 测试</button>
           ${can('discovery:write') ? `
+            <button class="btn btn-sm" data-reconcile="${account.id}">${ic('activity', 14)} 对账</button>
             <button class="btn btn-sm" data-edit="${account.id}">${ic('edit', 14)} 编辑</button>
             <button class="btn btn-sm btn-danger right" data-del="${account.id}">${ic('trash', 14)}</button>` : ''}
         </div>
@@ -1635,6 +1636,51 @@ async function viewDiscovery(page) {
         renderAccounts();
       } catch (e) { toast(e.message, 'err'); }
     }));
+    body.querySelectorAll('[data-reconcile]').forEach((btn) => btn.addEventListener('click', () => {
+      const account = accounts.find((a) => String(a.id) === btn.dataset.reconcile);
+      if (account) openReconcileModal(account);
+    }));
+  };
+
+  const openReconcileModal = (account) => {
+    const region = (account.regions || [])[0] || 'default';
+    const modal = openModal(`
+      <div class="modal-head">
+        <div><h3>采集对账</h3>
+          <p>${esc(account.alias || account.account_id)} · ${esc(region)} · 云上清单 vs CMDB 在管清单</p></div>
+        <button class="icon-btn" data-close>${ic('x', 18)}</button>
+      </div>
+      <div id="reconcile-body">${loadingState('正在对比云上清单')}</div>
+      <div class="modal-foot">
+        <div class="spacer"></div>
+        <button class="btn" data-close>关闭</button>
+      </div>`, { wide: true });
+    const host = modal.querySelector('#reconcile-body');
+    api('/discovery/reconcile', { method: 'POST', query: { account_id: account.id, region } })
+      .then((report) => {
+        const rows = (report.types || []).map((type) => `
+          <tr>
+            <td><span class="chip">${esc(type.resource_type)}</span></td>
+            <td>${fmtInt(type.cloud)}</td>
+            <td>${fmtInt(type.managed)}</td>
+            <td>${type.missing_in_cmdb ? `<span class="badge amber">${fmtInt(type.missing_in_cmdb)}</span>` : '<span class="faint">0</span>'}</td>
+            <td>${type.extra_in_cmdb ? `<span class="badge red">${fmtInt(type.extra_in_cmdb)}</span>` : '<span class="faint">0</span>'}</td>
+          </tr>`).join('');
+        host.innerHTML = `
+          <div class="account-meta" style="margin-bottom:12px">
+            <span class="chip">云上 ${fmtInt(report.cloud)}</span>
+            <span class="chip">在管 ${fmtInt(report.managed)}</span>
+            <span class="badge ${report.missing_in_cmdb ? 'amber' : 'green'}">漏采 ${fmtInt(report.missing_in_cmdb)}</span>
+            <span class="badge ${report.extra_in_cmdb ? 'red' : 'green'}">多采 ${fmtInt(report.extra_in_cmdb)}</span>
+          </div>
+          <div class="table-wrap"><table class="table">
+            <thead><tr><th>资源范围</th><th>云上</th><th>在管</th><th>漏采</th><th>多采</th></tr></thead>
+            <tbody>${rows || '<tr><td colspan="5" class="faint">没有可对比的启用任务</td></tr>'}</tbody>
+          </table></div>`;
+      })
+      .catch((error) => {
+        host.innerHTML = emptyState('对账失败', error.message, 'alert-circle');
+      });
   };
 
   const renderTasks = () => {

@@ -6,9 +6,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import java.util.List;
 
 /**
- * Thin adapter over the Huawei Cloud SDK. Keeping it behind an interface lets
- * the connector be tested against recorded fixtures without network access and
- * keeps pagination/limit/retry concerns in one place for the real adapter.
+ * Read-only adapter over the Huawei Cloud REST API. Keeping it behind an
+ * interface lets the connector be tested against recorded fixtures without
+ * network access and keeps pagination/limit/retry concerns in one place for the
+ * real adapter. There is intentionally no create/update/delete method.
  */
 public interface HuaweiApi {
 

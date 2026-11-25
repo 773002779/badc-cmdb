@@ -41,6 +41,8 @@ class ConnectorCollectionTest extends PostgresTestBase {
     private CollectTaskMapper taskMapper;
     @Autowired
     private JdbcTemplate jdbc;
+    @Autowired
+    private com.acme.cmdb.discovery.app.CredentialCipher cipher;
 
     @BeforeEach
     void setUp() {
@@ -90,7 +92,7 @@ class ConnectorCollectionTest extends PostgresTestBase {
 
     private long account(String provider, String accountId, String region) {
         return accountMapper.insert(new CloudAccount(0, provider, accountId, provider,
-                "cipher", null, List.of(region), "active", null, null));
+                cipher.encrypt("{}"), null, List.of(region), "active", null, null));
     }
 
     private long task(long accountId, String resourceType, String region) {

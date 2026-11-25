@@ -5,6 +5,8 @@ import com.acme.cmdb.discovery.app.CollectAdminService;
 import com.acme.cmdb.discovery.app.CollectRunSummary;
 import com.acme.cmdb.discovery.app.CollectStats;
 import com.acme.cmdb.discovery.app.CollectTaskSummary;
+import com.acme.cmdb.discovery.app.ReconcileReport;
+import com.acme.cmdb.discovery.app.ReconcileService;
 import com.acme.cmdb.security.RequiresPermission;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -27,9 +29,12 @@ import java.util.List;
 public class CollectController {
 
     private final CollectAdminService adminService;
+    private final ReconcileService reconcileService;
 
-    public CollectController(CollectAdminService adminService) {
+    public CollectController(CollectAdminService adminService,
+                             ReconcileService reconcileService) {
         this.adminService = adminService;
+        this.reconcileService = reconcileService;
     }
 
     @GetMapping("/collect-tasks")
@@ -89,5 +94,17 @@ public class CollectController {
     public List<CollectRunSummary> recentRuns(
             @RequestParam(name = "limit", defaultValue = "10") int limit) {
         return adminService.recentRuns(limit);
+    }
+
+    /**
+     * Cloud-vs-CMDB reconciliation for one account/region (FR-DIS-13). The
+     * same service backs the daily scheduled run.
+     */
+    @PostMapping("/reconcile")
+    @RequiresPermission("discovery:write")
+    public ReconcileReport reconcile(
+            @RequestParam(name = "account_id") long accountId,
+            @RequestParam(name = "region", required = false) String region) {
+        return reconcileService.reconcile(accountId, region);
     }
 }

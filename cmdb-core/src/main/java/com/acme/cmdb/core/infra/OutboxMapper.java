@@ -8,6 +8,7 @@ import org.springframework.stereotype.Repository;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * Repository for {@code outbox_event}, the transactional event table.
@@ -83,6 +84,40 @@ public class OutboxMapper {
         return jdbc.query("SELECT " + COLUMNS + " FROM outbox_event "
                         + "WHERE status = 'pending' ORDER BY id LIMIT :limit",
                 Map.of("limit", limit), ROW_MAPPER);
+    }
+
+    /** Marks a consumed event as sent; graph projection is idempotent. */
+    public int markSent(UUID eventId) {
+        return jdbc.update("""
+                UPDATE outbox_event SET status = 'sent', sent_at = now()
+                 WHERE event_id = CAST(:eventId AS uuid) AND status = 'pending'
+                """, Map.of("eventId", eventId.toString()));
+    }
+
+    /**
+     * Records a projection failure and leaves the event pending until
+     * {@code maxRetries} is reached, then parks it as {@code failed} so one
+     * poison event cannot block the queue forever. A graph rebuild covers the
+     * parked rows.
+     */
+    public int recordFailure(UUID eventId, int maxRetries) {
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("eventId", eventId.toString())
+                .addValue("maxRetries", Math.max(1, maxRetries));
+        return jdbc.update("""
+                UPDATE outbox_event
+                   SET retry_count = retry_count + 1,
+                       status = CASE WHEN retry_count + 1 >= :maxRetries
+                                     THEN 'failed' ELSE 'pending' END
+                 WHERE event_id = CAST(:eventId AS uuid) AND status = 'pending'
+                """, params);
+    }
+
+    public int countPending() {
+        Integer count = jdbc.queryForObject(
+                "SELECT count(*) FROM outbox_event WHERE status = 'pending'",
+                Map.of(), Integer.class);
+        return count == null ? 0 : count;
     }
 
     public List<OutboxEvent> findByAggregate(String aggregateId) {

@@ -29,7 +29,9 @@ public enum ErrorCode {
     /** Unexpected server-side failure. */
     INTERNAL_ERROR("CMDB-5001", "Internal error"),
     /** A cloud API or collector dependency is unavailable; the run is deferred. */
-    CLOUD_UNAVAILABLE("CMDB-5031", "Cloud provider unavailable");
+    CLOUD_UNAVAILABLE("CMDB-5031", "Cloud provider unavailable"),
+    /** The graph store is unavailable; topology degrades and rebuilds are deferred. */
+    GRAPH_UNAVAILABLE("CMDB-5032", "Graph store unavailable");
 
     private final String code;
     private final String defaultMessage;
