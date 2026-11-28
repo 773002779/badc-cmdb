@@ -377,6 +377,7 @@ const NAV = [
   ] },
   { group: '治理', items: [
     { key: 'quality', label: '质量看板', icon: 'check-circle', perm: 'quality:read' },
+    { key: 'governance', label: '治理任务', icon: 'check', perm: 'quality:read' },
     { key: 'models', label: '模型管理', icon: 'layers', perm: 'model:read' },
     { key: 'discovery', label: '云采集', icon: 'cloud', perm: 'discovery:read' },
   ] },
@@ -391,6 +392,7 @@ const TITLES = {
   cis: ['配置项', '检索、查看与维护 CI 资产'],
   services: ['服务目录', '业务线、系统、应用与服务的分层视图'],
   quality: ['质量看板', '规则命中、质量评分与闭环情况'],
+  governance: ['治理任务', '问题闭环、SLA 跟踪与来源冲突仲裁'],
   topology: ['关系拓扑', '从任意 CI 出发探索依赖与影响范围'],
   models: ['模型管理', 'CI 类型、属性与关系类型的元模型'],
   discovery: ['云采集', '云账号、采集任务与运行记录'],
@@ -544,6 +546,7 @@ async function route() {
         else { setHeading('services'); await viewServices(page, query); }
         break;
       case 'quality': setHeading('quality'); await viewQuality(page, query); break;
+      case 'governance': setHeading('governance'); await viewGovernance(page, query); break;
       case 'models': setHeading('models'); await viewModels(page); break;
       case 'discovery': setHeading('discovery'); await viewDiscovery(page); break;
       case 'audit': setHeading('audit'); await viewAudit(page); break;
@@ -1960,7 +1963,8 @@ async function viewQuality(page, query) {
               <td class="muted">${esc(QUALITY_DIMENSIONS[issue.dimension] || issue.dimension)}</td>
               <td class="muted nowrap">${relTime(issue.last_seen_at)}</td>
               <td class="nowrap">${status === 'open' && can('quality:write')
-                ? `<button class="btn btn-sm" data-ignore="${esc(issue.id)}">忽略</button>` : ''}</td>
+                ? `<button class="btn btn-sm" data-task="${esc(issue.id)}">转任务</button>
+                   <button class="btn btn-sm" data-ignore="${esc(issue.id)}">忽略</button>` : ''}</td>
             </tr>`).join('')
             : '<tr><td colspan="6" class="faint">当前筛选下没有问题</td></tr>'}
         </tbody>
@@ -1999,6 +2003,19 @@ async function viewQuality(page, query) {
       }
     });
   }
+  page.querySelectorAll('[data-task]').forEach((button) => button.addEventListener('click', async () => {
+    button.disabled = true;
+    try {
+      const task = await api('/governance/tasks', {
+        method: 'POST', body: { issue_id: button.dataset.task },
+      });
+      toast(`已生成治理任务「${task.title}」，可在治理任务页跟踪`, 'ok');
+      button.textContent = '已转任务';
+    } catch (e) {
+      toast(e.message, 'err');
+      button.disabled = false;
+    }
+  }));
   page.querySelectorAll('[data-ignore]').forEach((button) => button.addEventListener('click', async () => {
     if (!await confirmDialog({
       title: '忽略质量问题',
@@ -2011,6 +2028,469 @@ async function viewQuality(page, query) {
       await route();
     } catch (e) { toast(e.message, 'err'); }
   }));
+}
+
+/* ------------------------------------------------------------------ */
+/* Governance                                                          */
+/* ------------------------------------------------------------------ */
+
+const TASK_STATUS_META = {
+  open: ['待处理', 'amber'],
+  assigned: ['已指派', 'blue'],
+  fixed: ['待复核', 'blue'],
+  verified: ['已复核', 'green'],
+  closed: ['已关闭', 'muted'],
+  ignored: ['已忽略', 'muted'],
+};
+
+const TASK_PRIORITY_META = {
+  P0: ['P0 紧急', 'red'],
+  P1: ['P1 高', 'amber'],
+  P2: ['P2 中', 'blue'],
+  P3: ['P3 低', 'muted'],
+};
+
+const CONFLICT_STATUS_META = {
+  open: '待处理',
+  manual_resolved: '人工已裁决',
+  auto_resolved: '自动裁决',
+  ignored: '已忽略',
+};
+
+function taskStatusBadge(status) {
+  const [label, tone] = TASK_STATUS_META[status] || [status || '—', 'muted'];
+  return `<span class="badge ${tone}">${label}</span>`;
+}
+
+function taskPriorityBadge(priority) {
+  const [label, tone] = TASK_PRIORITY_META[priority] || [priority || '—', 'muted'];
+  return `<span class="badge ${tone}">${label}</span>`;
+}
+
+function commentModal({ title, message, placeholder = '', required = false,
+                        confirmText = '提交', withReview = false }) {
+  return new Promise((resolve) => {
+    const modal = openModal(`
+      <div class="modal-head">
+        <div><h3>${esc(title)}</h3>${message ? `<p>${esc(message)}</p>` : ''}</div>
+        <button class="icon-btn" data-close>${ic('x', 18)}</button>
+      </div>
+      <div class="modal-body">
+        ${withReview ? `<div class="field"><label>复核结论</label>
+          <select id="cm-passed">
+            <option value="true">通过（同时关闭关联质量问题）</option>
+            <option value="false">不通过，退回处理</option>
+          </select></div>` : ''}
+        <div class="field"><label>备注${required ? '<span class="req">*</span>' : ''}</label>
+          <textarea id="cm-comment" rows="3" placeholder="${esc(placeholder)}"></textarea></div>
+      </div>
+      <div class="modal-foot">
+        <div class="spacer"></div>
+        <button class="btn" data-close>取消</button>
+        <button class="btn btn-primary" id="cm-ok">${esc(confirmText)}</button>
+      </div>`);
+    const done = (value) => { closeModal(); resolve(value); };
+    modal.querySelectorAll('[data-close]').forEach((button) =>
+      button.addEventListener('click', () => done(null)));
+    modal.querySelector('#cm-ok').addEventListener('click', () => {
+      const comment = modal.querySelector('#cm-comment').value.trim();
+      const passed = withReview
+        ? modal.querySelector('#cm-passed').value === 'true' : undefined;
+      if (required && !comment) { toast('请填写备注', 'err'); return; }
+      done({ comment: comment || null, passed });
+    });
+    setTimeout(() => modal.querySelector('#cm-comment')?.focus(), 40);
+  });
+}
+
+function assignModal(task) {
+  return new Promise((resolve) => {
+    const modal = openModal(`
+      <div class="modal-head">
+        <div><h3>指派任务</h3><p>${esc(task.title)}</p></div>
+        <button class="icon-btn" data-close>${ic('x', 18)}</button>
+      </div>
+      <div class="modal-body">
+        <div class="field"><label>负责人<span class="req">*</span></label>
+          <input id="as-assignee" value="${esc(task.assignee || '')}" placeholder="域账号 / 姓名"></div>
+        <div class="field"><label>备注</label>
+          <input id="as-comment" placeholder="可选的指派说明"></div>
+      </div>
+      <div class="modal-foot">
+        <div class="spacer"></div>
+        <button class="btn" data-close>取消</button>
+        <button class="btn btn-primary" id="as-ok">指派</button>
+      </div>`);
+    const done = (value) => { closeModal(); resolve(value); };
+    modal.querySelectorAll('[data-close]').forEach((button) =>
+      button.addEventListener('click', () => done(null)));
+    modal.querySelector('#as-ok').addEventListener('click', () => {
+      const assignee = modal.querySelector('#as-assignee').value.trim();
+      if (!assignee) { toast('请填写负责人', 'err'); return; }
+      done({ assignee, comment: modal.querySelector('#as-comment').value.trim() || null });
+    });
+    setTimeout(() => modal.querySelector('#as-assignee')?.focus(), 40);
+  });
+}
+
+async function viewGovernance(page, query) {
+  const tab = query?.get('tab') === 'conflicts' ? 'conflicts' : 'tasks';
+  page.innerHTML = loadingState(tab === 'conflicts' ? '加载冲突队列' : '加载治理任务');
+  try {
+    if (tab === 'conflicts') await renderConflicts(page, query);
+    else await renderTasks(page, query);
+  } catch (e) {
+    page.innerHTML = `<div class="card card-pad">${emptyState('治理页面加载失败', e.message, 'alert-circle')}</div>`;
+  }
+}
+
+function governanceTabs(active) {
+  return `<div class="tabs">
+      <div class="tab ${active === 'tasks' ? 'active' : ''}" data-go-tab="tasks">治理任务</div>
+      <div class="tab ${active === 'conflicts' ? 'active' : ''}" data-go-tab="conflicts">冲突仲裁</div>
+    </div>`;
+}
+
+function bindGovernanceTabs(page) {
+  page.querySelectorAll('[data-go-tab]').forEach((node) => node.addEventListener('click', () => {
+    location.hash = node.dataset.goTab === 'conflicts'
+      ? '#/governance?tab=conflicts' : '#/governance';
+  }));
+}
+
+async function renderTasks(page, query) {
+  const status = query?.get('status') || '';
+  const priority = query?.get('priority') || '';
+  const overdue = query?.get('overdue') === '1';
+  const [metrics, tasks] = await Promise.all([
+    api('/governance/metrics'),
+    api('/governance/tasks', {
+      query: { status, priority, overdue: overdue ? 'true' : '', limit: 100 },
+    }),
+  ]);
+  const rows = (tasks.items || []).map((task) => {
+    const actions = [];
+    if (can('quality:write')) {
+      if (['open', 'assigned'].includes(task.status)) {
+        actions.push(`<button class="btn btn-sm" data-assign="${esc(task.id)}">指派</button>`);
+        actions.push(`<button class="btn btn-sm" data-fix="${esc(task.id)}">提交修复</button>`);
+      }
+      if (task.status === 'fixed') {
+        actions.push(`<button class="btn btn-sm btn-primary" data-verify="${esc(task.id)}">复核</button>`);
+      }
+      if (['fixed', 'verified'].includes(task.status)) {
+        actions.push(`<button class="btn btn-sm" data-close="${esc(task.id)}">关闭</button>`);
+      }
+      if (['closed', 'ignored'].includes(task.status)) {
+        actions.push(`<button class="btn btn-sm" data-reopen="${esc(task.id)}">重新打开</button>`);
+      }
+      if (!['closed', 'ignored'].includes(task.status)) {
+        actions.push(`<button class="btn btn-sm" data-task-ignore="${esc(task.id)}">忽略</button>`);
+      }
+    }
+    return `<tr>
+      <td><div class="primary-cell"><a href="#" data-task-detail="${esc(task.id)}">${esc(task.title)}</a></div>
+        <div class="sub">${task.ci_id
+          ? `CI <a href="#/cis/${esc(task.ci_id)}">${esc(task.ci_name || task.ci_id.slice(0, 8))}</a>`
+          : ''}${task.issue_id ? ' · 来自质量问题' : ''}</div></td>
+      <td>${taskPriorityBadge(task.priority)}</td>
+      <td>${task.assignee ? esc(task.assignee) : '<span class="faint">未指派</span>'}</td>
+      <td>${taskStatusBadge(task.status)}</td>
+      <td class="muted nowrap">${task.due_at ? relTime(task.due_at) : '—'}
+        ${task.overdue ? '<span class="badge red">逾期</span>' : ''}</td>
+      <td class="nowrap">${actions.join(' ') || '<span class="faint">—</span>'}</td>
+    </tr>`;
+  }).join('');
+
+  page.innerHTML = `
+    ${governanceTabs('tasks')}
+    <div class="page-head">
+      <div><h2>治理任务</h2>
+        <p>质量问题自动生成 blocker/major 任务；关闭前需完成修复与复核。</p></div>
+      <div class="actions">
+        <button class="btn" id="go-refresh">${ic('refresh', 15)} 刷新</button>
+      </div>
+    </div>
+    <div class="kpi-grid">
+      <div class="card kpi">
+        <div class="kpi-top"><span class="kpi-label">未关闭任务</span>
+          <span class="kpi-icon">${ic('check', 17)}</span></div>
+        <div class="kpi-value">${fmtInt(metrics.open)}</div>
+        <div class="kpi-foot">共 ${fmtInt(metrics.total)} 个任务</div>
+      </div>
+      <div class="card kpi">
+        <div class="kpi-top"><span class="kpi-label">SLA 逾期</span>
+          <span class="kpi-icon">${ic('clock', 17)}</span></div>
+        <div class="kpi-value">${fmtInt(metrics.overdue)}</div>
+        <div class="kpi-foot">${metrics.overdue ? '需要尽快处理' : '暂无逾期任务'}</div>
+      </div>
+      <div class="card kpi">
+        <div class="kpi-top"><span class="kpi-label">平均处理时长</span>
+          <span class="kpi-icon">${ic('activity', 17)}</span></div>
+        <div class="kpi-value">${metrics.avg_resolution_hours}<span class="kpi-unit">h</span></div>
+        <div class="kpi-foot">按已关闭任务计算</div>
+      </div>
+      <div class="card kpi">
+        <div class="kpi-top"><span class="kpi-label">近 7 天关闭</span>
+          <span class="kpi-icon">${ic('check-circle', 17)}</span></div>
+        <div class="kpi-value">${fmtInt(metrics.closed_last_week)}</div>
+        <div class="kpi-foot">闭环率 ${metrics.closed_rate}% · 新建 ${fmtInt(metrics.created_last_week)}</div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <div class="toolbar" style="margin:0;border-bottom:1px solid var(--border)">
+        <select id="go-status">
+          <option value="">全部状态</option>
+          ${Object.entries(TASK_STATUS_META).map(([value, meta]) =>
+            `<option value="${value}" ${status === value ? 'selected' : ''}>${meta[0]}</option>`).join('')}
+        </select>
+        <select id="go-priority">
+          <option value="">全部优先级</option>
+          ${Object.entries(TASK_PRIORITY_META).map(([value, meta]) =>
+            `<option value="${value}" ${priority === value ? 'selected' : ''}>${meta[0]}</option>`).join('')}
+        </select>
+        <label class="inline"><input type="checkbox" id="go-overdue" ${overdue ? 'checked' : ''}> 只看逾期</label>
+        <div class="spacer"></div>
+        <span class="muted">共 ${fmtInt(tasks.total)} 条</span>
+      </div>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>任务</th><th>优先级</th><th>负责人</th><th>状态</th><th>SLA</th><th>操作</th></tr></thead>
+        <tbody>${rows || '<tr><td colspan="6" class="faint">当前筛选下没有治理任务</td></tr>'}</tbody>
+      </table></div>
+    </div>`;
+
+  bindGovernanceTabs(page);
+  const apply = () => {
+    const params = new URLSearchParams();
+    const nextStatus = page.querySelector('#go-status').value;
+    const nextPriority = page.querySelector('#go-priority').value;
+    const nextOverdue = page.querySelector('#go-overdue').checked;
+    if (nextStatus) params.set('status', nextStatus);
+    if (nextPriority) params.set('priority', nextPriority);
+    if (nextOverdue) params.set('overdue', '1');
+    location.hash = `#/governance${params.toString() ? '?' + params.toString() : ''}`;
+  };
+  ['#go-status', '#go-priority', '#go-overdue'].forEach((selector) =>
+    page.querySelector(selector).addEventListener('change', apply));
+  page.querySelector('#go-refresh').addEventListener('click', () => route());
+
+  const reload = async (message) => {
+    toast(message, 'ok');
+    await route();
+  };
+  page.querySelectorAll('[data-assign]').forEach((button) => button.addEventListener('click', async () => {
+    const task = (tasks.items || []).find((item) => item.id === button.dataset.assign);
+    const value = await assignModal(task);
+    if (!value) return;
+    try {
+      await api(`/governance/tasks/${button.dataset.assign}/assign`, { method: 'POST', body: value });
+      await reload('已指派');
+    } catch (e) { toast(e.message, 'err'); }
+  }));
+  page.querySelectorAll('[data-fix]').forEach((button) => button.addEventListener('click', async () => {
+    const value = await commentModal({
+      title: '提交修复', message: '说明修复内容，等待治理员复核。',
+      placeholder: '例如：已补全负责人并重新采集', confirmText: '提交修复',
+    });
+    if (!value) return;
+    try {
+      await api(`/governance/tasks/${button.dataset.fix}/fix`, { method: 'POST', body: value });
+      await reload('已提交修复');
+    } catch (e) { toast(e.message, 'err'); }
+  }));
+  page.querySelectorAll('[data-verify]').forEach((button) => button.addEventListener('click', async () => {
+    const value = await commentModal({
+      title: '复核任务', message: '通过会同时关闭关联质量问题；不通过则退回处理。',
+      placeholder: '复核说明', confirmText: '提交复核', withReview: true,
+    });
+    if (!value) return;
+    try {
+      await api(`/governance/tasks/${button.dataset.verify}/verify`, { method: 'POST', body: value });
+      await reload(value.passed ? '复核通过' : '已退回处理');
+    } catch (e) { toast(e.message, 'err'); }
+  }));
+  page.querySelectorAll('[data-close]').forEach((button) => {
+    if (!button.dataset.close) return;
+    button.addEventListener('click', async () => {
+      const value = await commentModal({
+        title: '关闭任务', message: '确认修复已生效。', confirmText: '关闭',
+      });
+      if (!value) return;
+      try {
+        await api(`/governance/tasks/${button.dataset.close}/close`, { method: 'POST', body: value });
+        await reload('任务已关闭');
+      } catch (e) { toast(e.message, 'err'); }
+    });
+  });
+  page.querySelectorAll('[data-reopen]').forEach((button) => button.addEventListener('click', async () => {
+    try {
+      await api(`/governance/tasks/${button.dataset.reopen}/reopen`, { method: 'POST', body: {} });
+      await reload('任务已重新打开');
+    } catch (e) { toast(e.message, 'err'); }
+  }));
+  page.querySelectorAll('[data-task-ignore]').forEach((button) => button.addEventListener('click', async () => {
+    const value = await commentModal({
+      title: '忽略任务', message: '忽略需填写理由，质量问题本身不会自动忽略。',
+      placeholder: '忽略原因', required: true, confirmText: '忽略',
+    });
+    if (!value) return;
+    try {
+      await api(`/governance/tasks/${button.dataset.taskIgnore}/ignore`, { method: 'POST', body: value });
+      await reload('任务已忽略');
+    } catch (e) { toast(e.message, 'err'); }
+  }));
+  page.querySelectorAll('[data-task-detail]').forEach((node) => node.addEventListener('click', async (event) => {
+    event.preventDefault();
+    try {
+      const detail = await api(`/governance/tasks/${node.dataset.taskDetail}`);
+      openTaskDetail(detail);
+    } catch (e) { toast(e.message, 'err'); }
+  }));
+}
+
+function openTaskDetail(detail) {
+  const task = detail.task || {};
+  const events = detail.events || [];
+  openModal(`
+    <div class="modal-head">
+      <div><h3>${esc(task.title)}</h3>
+        <p>${taskStatusBadge(task.status)} ${taskPriorityBadge(task.priority)}
+          ${task.overdue ? '<span class="badge red">逾期</span>' : ''}</p></div>
+      <button class="icon-btn" data-close>${ic('x', 18)}</button>
+    </div>
+    <div class="modal-body">
+      ${task.description ? `<p class="muted">${esc(task.description)}</p>` : ''}
+      <div class="account-meta" style="margin:12px 0">
+        <span class="chip">负责人 ${esc(task.assignee || '未指派')}</span>
+        <span class="chip">截止 ${task.due_at ? relTime(task.due_at) : '—'}</span>
+        <span class="chip">创建于 ${relTime(task.created_at)}</span>
+      </div>
+      ${task.comment ? `<p class="faint" style="font-size:12px">最新备注：${esc(task.comment)}</p>` : ''}
+      <div class="timeline">
+        ${events.length ? events.map((event) => `
+          <div class="timeline-item">
+            <span class="timeline-dot"></span>
+            <div>
+              <div class="primary-cell">${esc(TASK_EVENT_LABELS[event.action] || event.action)}
+                ${event.from_status ? `<span class="faint">${esc(event.from_status)} → </span>` : ''}
+                ${taskStatusBadge(event.to_status)}</div>
+              <div class="sub">${esc(event.actor || 'system')} · ${relTime(event.created_at)}</div>
+              ${event.comment ? `<div class="sub">${esc(event.comment)}</div>` : ''}
+            </div>
+          </div>`).join('')
+          : '<p class="faint">暂无流转记录</p>'}
+      </div>
+    </div>
+    <div class="modal-foot">
+      <div class="spacer"></div>
+      <button class="btn btn-primary" data-close>关闭</button>
+    </div>`);
+}
+
+const TASK_EVENT_LABELS = {
+  create: '创建任务', assign: '指派', fix: '提交修复', verify: '复核',
+  close: '关闭', ignore: '忽略', reopen: '重新打开',
+};
+
+async function renderConflicts(page, query) {
+  const status = query?.get('status') || 'open';
+  const data = await api('/reconcile/conflicts', { query: { status, limit: 50 } });
+  const rows = (data.items || []).map((conflict) => {
+    const candidates = (conflict.candidates || []).map((candidate, index) => {
+      const label = `${candidate.source || '未知来源'} · ${fmtValueInline(candidate.value)}`;
+      const confidence = candidate.confidence === null || candidate.confidence === undefined
+        ? '' : ` <span class="faint">@${esc(String(candidate.confidence))}</span>`;
+      return can('quality:write') && conflict.status === 'open'
+        ? `<button class="chip chip-action" data-adopt="${esc(conflict.id)}" data-index="${index}"
+             title="采用该候选值">${esc(label)}${confidence}</button>`
+        : `<span class="chip">${esc(label)}${confidence}</span>`;
+    }).join(' ');
+    const resolution = conflict.resolution || {};
+    return `<tr>
+      <td>${conflict.ci_id
+        ? `<a href="#/cis/${esc(conflict.ci_id)}">${esc(conflict.ci_name || conflict.ci_id.slice(0, 8))}</a>
+           <div class="sub mono">${esc(conflict.ci_type || '')}</div>`
+        : '<span class="faint">—</span>'}</td>
+      <td><span class="mono">${esc(conflict.attr_code)}</span></td>
+      <td><div class="candidate-list">${candidates || '<span class="faint">无候选</span>'}</div></td>
+      <td>${relTime(conflict.created_at)}
+        ${conflict.resolved_by ? `<div class="sub">${esc(conflict.resolved_by)} · ${esc(resolution.decision || '')}</div>` : ''}</td>
+      <td class="nowrap">${conflict.status === 'open' && can('quality:write') ? `
+        <button class="btn btn-sm" data-keep="${esc(conflict.id)}">保留现值</button>
+        <button class="btn btn-sm" data-conflict-ignore="${esc(conflict.id)}">忽略</button>` : '—'}</td>
+    </tr>`;
+  }).join('');
+
+  page.innerHTML = `
+    ${governanceTabs('conflicts')}
+    <div class="page-head">
+      <div><h2>冲突仲裁</h2>
+        <p>同一属性被多个来源以不同值上报时进入队列；人工决策会写入 CI 历史与审计。</p></div>
+      <div class="actions">
+        <select id="cf-status">
+          ${[['open', '待处理'], ['manual_resolved', '人工已裁决'],
+             ['auto_resolved', '自动裁决'], ['ignored', '已忽略']].map(([value, label]) =>
+            `<option value="${value}" ${status === value ? 'selected' : ''}>${label}</option>`).join('')}
+        </select>
+        <button class="btn" id="cf-refresh">${ic('refresh', 15)} 刷新</button>
+      </div>
+    </div>
+    <div class="account-meta" style="margin-bottom:14px">
+      ${Object.entries(data.by_status || {}).map(([key, count]) =>
+        `<span class="chip">${esc(CONFLICT_STATUS_META[key] || key)} ${fmtInt(count)}</span>`).join(' ')
+        || '<span class="faint">暂无冲突</span>'}
+    </div>
+    <div class="card">
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>CI</th><th>属性</th><th>候选值（点击即采用）</th><th>发现时间</th><th>操作</th></tr></thead>
+        <tbody>${rows || '<tr><td colspan="5" class="faint">当前筛选下没有冲突</td></tr>'}</tbody>
+      </table></div>
+    </div>`;
+
+  bindGovernanceTabs(page);
+  page.querySelector('#cf-status').addEventListener('change', (event) => {
+    location.hash = `#/governance?tab=conflicts&status=${event.target.value}`;
+  });
+  page.querySelector('#cf-refresh').addEventListener('click', () => route());
+
+  const resolve = async (id, body, message) => {
+    try {
+      await api(`/reconcile/conflicts/${id}/resolve`, { method: 'POST', body });
+      toast(message, 'ok');
+      await route();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  page.querySelectorAll('[data-adopt]').forEach((button) => button.addEventListener('click', async () => {
+    const conflict = (data.items || []).find((item) => item.id === button.dataset.adopt);
+    const candidate = (conflict?.candidates || [])[Number(button.dataset.index)];
+    if (!await confirmDialog({
+      title: '采用候选值',
+      message: `${conflict?.attr_code} ← ${candidate?.source || ''} ${fmtValueInline(candidate?.value)}`,
+      confirmText: '采用并写回',
+    })) return;
+    await resolve(button.dataset.adopt,
+      { decision: 'candidate', candidate_index: Number(button.dataset.index) }, '已采用候选值');
+  }));
+  page.querySelectorAll('[data-keep]').forEach((button) => button.addEventListener('click', async () => {
+    if (!await confirmDialog({
+      title: '保留现值', message: '不修改 CI，仅关闭该冲突记录。', confirmText: '保留',
+    })) return;
+    await resolve(button.dataset.keep, { decision: 'keep' }, '已保留现值');
+  }));
+  page.querySelectorAll('[data-conflict-ignore]').forEach((button) => button.addEventListener('click', async () => {
+    const value = await commentModal({
+      title: '忽略冲突', message: '仅关闭队列记录，不修改 CI。',
+      placeholder: '忽略原因', required: true, confirmText: '忽略',
+    });
+    if (!value) return;
+    await resolve(button.dataset.conflictIgnore,
+      { decision: 'ignore', comment: value.comment }, '冲突已忽略');
+  }));
+}
+
+function fmtValueInline(value) {
+  if (value === null || value === undefined) return '—';
+  return typeof value === 'object' ? JSON.stringify(value) : String(value);
 }
 
 /* ------------------------------------------------------------------ */

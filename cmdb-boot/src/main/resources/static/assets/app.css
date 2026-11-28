@@ -610,3 +610,11 @@ table.table { width: 100%; border-collapse: collapse; }
 .trend-col { flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 5px; min-width: 0; }
 .trend-col i { display: block; width: 100%; max-width: 26px; border-radius: 4px 4px 0 0; background: linear-gradient(180deg, var(--accent-2), color-mix(in srgb, var(--accent-2) 35%, transparent)); }
 .trend-col span { font-size: 9.5px; color: var(--faint); white-space: nowrap; }
+/* Governance (M2-3) */
+.kpi-unit { font-size: 14px; font-weight: 500; color: var(--muted); margin-left: 3px; }
+.candidate-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip-action { cursor: pointer; border: 1px solid transparent; }
+.chip-action:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.timeline { display: flex; flex-direction: column; gap: 14px; margin-top: 6px; }
+.timeline-item { display: flex; gap: 10px; }
+.timeline-dot { width: 8px; height: 8px; border-radius: 99px; background: var(--accent); margin-top: 6px; flex: 0 0 8px; }

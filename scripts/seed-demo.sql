@@ -8,6 +8,8 @@ BEGIN;
 
 DELETE FROM relation WHERE src_id IN (SELECT id FROM ci WHERE unique_key LIKE 'demo:%')
     OR dst_id IN (SELECT id FROM ci WHERE unique_key LIKE 'demo:%');
+DELETE FROM governance_task WHERE ci_id IN (SELECT id FROM ci WHERE unique_key LIKE 'demo:%');
+DELETE FROM reconcile_conflict WHERE ci_id IN (SELECT id FROM ci WHERE unique_key LIKE 'demo:%');
 DELETE FROM quality_issue WHERE ci_id IN (SELECT id FROM ci WHERE unique_key LIKE 'demo:%');
 DELETE FROM ci_attr_version WHERE ci_id IN (SELECT id FROM ci WHERE unique_key LIKE 'demo:%');
 DELETE FROM ci_history      WHERE ci_id IN (SELECT id FROM ci WHERE unique_key LIKE 'demo:%');
@@ -191,6 +193,15 @@ SELECT gen_random_uuid(), rt.id, src.id, dst.id, 'demo', 0.99, '{}'::jsonb, 'dem
   JOIN rel_type rt ON rt.code = v.rel_code
   JOIN ci src ON src.unique_key = v.src_uk
   JOIN ci dst ON dst.unique_key = v.dst_uk;
+
+-- One open field-level conflict so the arbitration console has demo data:
+-- two sources disagree on order-api-02's private IP.
+INSERT INTO reconcile_conflict (id, ci_id, attr_code, candidates, status)
+SELECT gen_random_uuid(), c.id, 'private_ip',
+       ('[{"source":"cloud_api","value":"10.20.30.12","confidence":0.95},'
+        || '{"source":"agent","value":"10.20.30.212","confidence":0.80}]')::jsonb,
+       'open'
+  FROM ci c WHERE c.unique_key = 'demo:host:order-02';
 
 ANALYZE ci;
 ANALYZE relation;

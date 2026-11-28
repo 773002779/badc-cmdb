@@ -54,6 +54,8 @@ cmdb:
     cron: ${CMDB_QUALITY_CRON:0 15 3 * * *}
     # Safety cap for one pass; narrow the scope or raise it on large estates.
     max-cis: ${CMDB_QUALITY_MAX_CIS:20000}
+    # blocker/major issues automatically enter the governance queue.
+    auto-task: ${CMDB_QUALITY_AUTO_TASK:true}
 
 management:
   endpoints:

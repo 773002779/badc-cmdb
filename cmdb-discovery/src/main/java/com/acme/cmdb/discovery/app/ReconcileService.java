@@ -2,6 +2,7 @@ package com.acme.cmdb.discovery.app;
 
 import com.acme.cmdb.common.error.CmdbException;
 import com.acme.cmdb.common.error.ErrorCode;
+import com.acme.cmdb.common.governance.DiscrepancySink;
 import com.acme.cmdb.discovery.domain.CloudAccount;
 import com.acme.cmdb.discovery.domain.CollectResourceMap;
 import com.acme.cmdb.discovery.domain.CollectTask;
@@ -11,6 +12,9 @@ import com.acme.cmdb.discovery.infra.CollectTaskMapper;
 import com.acme.cmdb.discovery.spi.CloudConnector;
 import com.acme.cmdb.discovery.spi.CollectContext;
 import com.acme.cmdb.discovery.spi.RawResource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -26,20 +30,30 @@ import java.util.stream.Collectors;
  * {@code collect_resource_map} of one account/region. The report separates
  * "missing in CMDB" (cloud has it, we do not) from "extra in CMDB" (we still
  * manage it, the cloud no longer returns it).
+ *
+ * <p>Differences are also handed to the optional {@link DiscrepancySink}
+ * ({@code cmdb-quality} turns them into governance tasks). The sink is capped
+ * per run so a large drift cannot flood the task queue; the report itself
+ * always carries the full counts.</p>
  */
 @Service
 public class ReconcileService {
+
+    private static final Logger log = LoggerFactory.getLogger(ReconcileService.class);
+    private static final int MAX_TASKS_PER_RUN = 200;
 
     private final CloudAccountMapper accountMapper;
     private final CollectTaskMapper taskMapper;
     private final CollectResourceMapMapper resourceMapMapper;
     private final CloudCredentialReader credentialReader;
     private final Map<String, CloudConnector> connectors;
+    private final ObjectProvider<DiscrepancySink> discrepancySink;
 
     public ReconcileService(CloudAccountMapper accountMapper, CollectTaskMapper taskMapper,
                             CollectResourceMapMapper resourceMapMapper,
                             CloudCredentialReader credentialReader,
-                            List<CloudConnector> connectors) {
+                            List<CloudConnector> connectors,
+                            ObjectProvider<DiscrepancySink> discrepancySink) {
         this.accountMapper = accountMapper;
         this.taskMapper = taskMapper;
         this.resourceMapMapper = resourceMapMapper;
@@ -47,6 +61,7 @@ public class ReconcileService {
         this.connectors = connectors.stream().collect(Collectors.toMap(
                 CloudConnector::provider, connector -> connector, (left, right) -> left,
                 LinkedHashMap::new));
+        this.discrepancySink = discrepancySink;
     }
 
     public ReconcileReport reconcile(long accountId, String region) {
@@ -67,6 +82,7 @@ public class ReconcileService {
         int managedTotal = 0;
         int missingTotal = 0;
         int extraTotal = 0;
+        int sinkBudget = MAX_TASKS_PER_RUN;
 
         for (CollectTask task : taskMapper.findByAccount(accountId)) {
             if (!scopeRegion.equals(task.region(scopeRegion))) {
@@ -93,6 +109,8 @@ public class ReconcileService {
             int extra = (int) managedIds.stream().filter(id -> !cloudIds.contains(id)).count();
             types.add(new ReconcileReport.TypeReport(task.resourceType(), cloudIds.size(),
                     managedIds.size(), missing, extra));
+            sinkBudget -= reportDiscrepancies(account.id(), scopeRegion, task.resourceType(),
+                    cloudIds, managedIds, sinkBudget);
             cloudTotal += cloudIds.size();
             managedTotal += managedIds.size();
             missingTotal += missing;
@@ -101,5 +119,43 @@ public class ReconcileService {
 
         return new ReconcileReport(accountId, scopeRegion, types, cloudTotal, managedTotal,
                 missingTotal, extraTotal);
+    }
+
+    /** @return how many discrepancies were handed to the sink */
+    private int reportDiscrepancies(long accountId, String region, String resourceType,
+                                    Set<String> cloudIds, Set<String> managedIds, int budget) {
+        if (budget <= 0) {
+            return 0;
+        }
+        DiscrepancySink sink = discrepancySink.getIfAvailable();
+        if (sink == null) {
+            return 0;
+        }
+        int reported = 0;
+        try {
+            for (String id : cloudIds) {
+                if (reported >= budget) {
+                    return reported;
+                }
+                if (!managedIds.contains(id)) {
+                    sink.reconcileDiscrepancy(accountId, region, resourceType, id, true);
+                    reported++;
+                }
+            }
+            for (String id : managedIds) {
+                if (reported >= budget) {
+                    return reported;
+                }
+                if (!cloudIds.contains(id)) {
+                    sink.reconcileDiscrepancy(accountId, region, resourceType, id, false);
+                    reported++;
+                }
+            }
+        } catch (RuntimeException e) {
+            // A governance failure must never fail the reconciliation report.
+            log.warn("Could not record reconcile discrepancy for {}: {}", resourceType,
+                    e.getMessage());
+        }
+        return reported;
     }
 }

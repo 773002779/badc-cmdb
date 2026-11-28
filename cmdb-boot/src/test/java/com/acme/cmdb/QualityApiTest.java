@@ -188,6 +188,7 @@ class QualityApiTest extends PostgresTestBase {
 
     private void reset() {
         String scope = "SELECT id FROM ci WHERE unique_key LIKE '" + PREFIX + "%'";
+        jdbc.execute("DELETE FROM governance_task WHERE ci_id IN (" + scope + ")");
         jdbc.execute("DELETE FROM relation WHERE src_id IN (" + scope + ") OR dst_id IN ("
                 + scope + ")");
         jdbc.execute("DELETE FROM outbox_event WHERE aggregate_id IN "

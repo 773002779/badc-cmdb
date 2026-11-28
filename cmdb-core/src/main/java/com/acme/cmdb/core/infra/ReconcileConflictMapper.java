@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
@@ -112,6 +113,95 @@ public class ReconcileConflictMapper {
             }
             return counts;
         });
+    }
+
+    // ------------------------------------------------------------------
+    // Conflict console (M2-3 arbitration)
+    // ------------------------------------------------------------------
+
+    public Optional<ReconcileConflict> findById(UUID id) {
+        List<ReconcileConflict> rows = jdbc.query("SELECT " + COLUMNS
+                        + " FROM reconcile_conflict WHERE id = CAST(:id AS uuid)",
+                Map.of("id", id.toString()), ROW_MAPPER);
+        return rows.stream().findFirst();
+    }
+
+    public List<ReconcileConflict> findPage(String status, UUID ciId, int limit, int offset) {
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("limit", limit)
+                .addValue("offset", offset);
+        StringBuilder where = new StringBuilder(" WHERE 1 = 1");
+        appendFilters(where, params, status, ciId);
+        return jdbc.query("SELECT " + COLUMNS + " FROM reconcile_conflict" + where
+                + " ORDER BY created_at, id LIMIT :limit OFFSET :offset", params, ROW_MAPPER);
+    }
+
+    public int count(String status, UUID ciId) {
+        MapSqlParameterSource params = new MapSqlParameterSource();
+        StringBuilder where = new StringBuilder(" WHERE 1 = 1");
+        appendFilters(where, params, status, ciId);
+        Integer count = jdbc.queryForObject("SELECT count(*) FROM reconcile_conflict" + where,
+                params, Integer.class);
+        return count == null ? 0 : count;
+    }
+
+    /** Marks one open conflict resolved; 0 means it was already handled. */
+    public int resolve(UUID id, String status, Map<String, Object> resolution, String operator) {
+        return jdbc.update("""
+                UPDATE reconcile_conflict
+                   SET status = :status, resolution = CAST(:resolution AS jsonb),
+                       resolved_by = :operator, resolved_at = now()
+                 WHERE id = CAST(:id AS uuid) AND status = 'open'
+                """, new MapSqlParameterSource()
+                .addValue("id", id.toString())
+                .addValue("status", status)
+                .addValue("resolution", CiMapper.writeJson(resolution))
+                .addValue("operator", operator));
+    }
+
+    /**
+     * The same CI/attribute usually accumulates several open rows (one per
+     * reconciliation round). A manual decision supersedes all of them.
+     */
+    public int resolveSiblings(UUID ciId, String attrCode, UUID exceptId, String status,
+                               Map<String, Object> resolution, String operator) {
+        return jdbc.update("""
+                UPDATE reconcile_conflict
+                   SET status = :status, resolution = CAST(:resolution AS jsonb),
+                       resolved_by = :operator, resolved_at = now()
+                 WHERE ci_id = CAST(:ciId AS uuid) AND attr_code = :attrCode
+                   AND id <> CAST(:exceptId AS uuid) AND status = 'open'
+                """, new MapSqlParameterSource()
+                .addValue("ciId", ciId.toString())
+                .addValue("attrCode", attrCode)
+                .addValue("exceptId", exceptId.toString())
+                .addValue("status", status)
+                .addValue("resolution", CiMapper.writeJson(resolution))
+                .addValue("operator", operator));
+    }
+
+    public Map<String, Integer> countsByStatus() {
+        return jdbc.query("""
+                SELECT status, count(*) AS c FROM reconcile_conflict GROUP BY status
+                """, rs -> {
+            Map<String, Integer> counts = new java.util.LinkedHashMap<>();
+            while (rs.next()) {
+                counts.put(rs.getString("status"), rs.getInt("c"));
+            }
+            return counts;
+        });
+    }
+
+    private static void appendFilters(StringBuilder where, MapSqlParameterSource params,
+                                      String status, UUID ciId) {
+        if (status != null && !status.isBlank()) {
+            where.append(" AND status = :status");
+            params.addValue("status", status.trim());
+        }
+        if (ciId != null) {
+            where.append(" AND ci_id = CAST(:ciId AS uuid)");
+            params.addValue("ciId", ciId.toString());
+        }
     }
 
     private static List<Candidate> readCandidates(String json) {

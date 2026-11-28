@@ -145,7 +145,18 @@ public class CiWriteService {
 
     @Transactional
     public CiWriteResult write(CiWriteCommand cmd) {
-        return write(cmd, Map.of());
+        return write(cmd, Map.of(), Map.of());
+    }
+
+    /**
+     * Manual arbitration path: the listed attributes are applied as-is by the
+     * operator, bypassing field-level authority. Used only by conflict
+     * resolution ({@code POST /reconcile/conflicts/{id}/resolve}); the source
+     * must be {@code manual} and the value still passes meta-model validation.
+     */
+    @Transactional
+    public CiWriteResult writeArbitrated(CiWriteCommand cmd, Map<String, Object> forcedAttrs) {
+        return write(cmd, Map.of(), forcedAttrs);
     }
 
     /**
@@ -156,8 +167,19 @@ public class CiWriteService {
      */
     @Transactional
     CiWriteResult write(CiWriteCommand cmd, Map<String, List<Candidate>> candidateValues) {
+        return write(cmd, candidateValues, Map.of());
+    }
+
+    @Transactional
+    CiWriteResult write(CiWriteCommand cmd, Map<String, List<Candidate>> candidateValues,
+                        Map<String, Object> forcedAttrs) {
         Objects.requireNonNull(cmd, "cmd");
         String source = requireSource(cmd.source());
+        Map<String, Object> forced = forcedAttrs == null ? Map.of()
+                : new LinkedHashMap<>(forcedAttrs);
+        if (!forced.isEmpty() && !MANUAL.equals(source)) {
+            throw invalid("forced attributes require source " + MANUAL);
+        }
         String typeCode = requireText(cmd.typeCode(), "typeCode");
         String operator = normalizeOperator(cmd.operator(), source);
         String requestId = normalizeRequestId(cmd.requestId());
@@ -180,7 +202,9 @@ public class CiWriteService {
         UUID ciId = existing == null ? UuidV7.generate() : existing.id();
 
         Map<String, AttrDef> attrDefs = indexAttrs(modelService.attrsOf(type.id()));
-        assertKnownAttributes(typeCode, cmd.attrs(), explicitCandidates, attrDefs);
+        Map<String, Object> validationAttrs = new LinkedHashMap<>(cmd.attrs());
+        forced.forEach(validationAttrs::putIfAbsent);
+        assertKnownAttributes(typeCode, validationAttrs, explicitCandidates, attrDefs);
         assertValidLockCodes(lockAttrs, attrDefs);
 
         Set<String> lockedAttrCodes = existing == null ? Set.of() : lockMapper.findAttrCodes(existing.id());
@@ -198,7 +222,25 @@ public class CiWriteService {
         Map<String, ResolvedAttr> resolvedProvenance = new LinkedHashMap<>();
         List<CiAttrVersion> unappliedObservations = new ArrayList<>();
 
-        for (String attrCode : attributeCodes(cmd.attrs(), explicitCandidates)) {
+        for (String attrCode : attributeCodes(validationAttrs, explicitCandidates)) {
+            AttrDef definition = attrDefs.get(attrCode);
+            if (forced.containsKey(attrCode)) {
+                // Manual arbitration: the operator's decision wins over
+                // source authority, but still goes through canonicalisation,
+                // meta-model validation, history, outbox and audit.
+                Object value = canonicalAttrValue(forced.get(attrCode), definition);
+                Object previous = previousAttrs.get(attrCode);
+                if (existing == null && value == null) {
+                    continue;
+                }
+                if (existing != null && sameAttrValue(previous, value, definition)) {
+                    continue;
+                }
+                resolvedValues.put(attrCode, value);
+                resolvedProvenance.put(attrCode, new ResolvedAttr(value, MANUAL,
+                        Candidate.DEFAULT_CONFIDENCE));
+                continue;
+            }
             if (lockedAttrCodes.contains(attrCode) && !MANUAL.equals(source)) {
                 skippedLocked.add(attrCode);
                 continue;
@@ -217,7 +259,6 @@ public class CiWriteService {
                 continue;
             }
 
-            AttrDef definition = attrDefs.get(attrCode);
             boolean datetime = isDatetime(definition);
             if (datetime) {
                 incoming = normalizeDatetimeCandidates(incoming);

@@ -58,14 +58,18 @@ public class QualityEngine {
     private final ConflictQueryService conflictQueryService;
     private final RelationService relationService;
     private final RuleEvaluator evaluator;
+    private final GovernanceService governanceService;
     private final int maxCis;
+    private final boolean autoTask;
 
     public QualityEngine(QualityRuleMapper ruleMapper, QualityIssueMapper issueMapper,
                          QualityRunMapper runMapper, QualitySnapshotMapper snapshotMapper,
                          CiQueryService ciQueryService, CiQualityService ciQualityService,
                          ConflictQueryService conflictQueryService,
                          RelationService relationService, RuleEvaluator evaluator,
-                         @Value("${cmdb.quality.max-cis:20000}") int maxCis) {
+                         GovernanceService governanceService,
+                         @Value("${cmdb.quality.max-cis:20000}") int maxCis,
+                         @Value("${cmdb.quality.auto-task:true}") boolean autoTask) {
         this.ruleMapper = ruleMapper;
         this.issueMapper = issueMapper;
         this.runMapper = runMapper;
@@ -75,7 +79,9 @@ public class QualityEngine {
         this.conflictQueryService = conflictQueryService;
         this.relationService = relationService;
         this.evaluator = evaluator;
+        this.governanceService = governanceService;
         this.maxCis = Math.max(1, maxCis);
+        this.autoTask = autoTask;
     }
 
     public QualityRunResult run(QualityRunRequest request) {
@@ -131,9 +137,18 @@ public class QualityEngine {
                     detail.put("ci_name", ci.name());
                     detail.put("ci_type", ci.typeCode());
                     detail.put("violations", violations.size());
-                    if (issueMapper.upsert(rule.id(), ci.id(), rule.level(),
-                            rule.dimension(), detail)) {
+                    QualityIssueMapper.Upsert upsert = issueMapper.upsert(rule.id(), ci.id(),
+                            rule.level(), rule.dimension(), detail);
+                    if (upsert.inserted()) {
                         opened++;
+                        // High-severity violations enter the governance loop
+                        // by themselves; warn/info stay console-only.
+                        if (autoTask && ("blocker".equals(rule.level())
+                                || "major".equals(rule.level()))) {
+                            governanceService.autoOpen(upsert.id(), ci.id(),
+                                    rule.name() + " · " + ci.name(),
+                                    violations.get(0).message(), rule.level());
+                        }
                     }
                 }
                 int score = Math.max(0, 100 - penalty);

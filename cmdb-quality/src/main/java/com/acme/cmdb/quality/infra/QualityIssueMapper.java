@@ -63,9 +63,13 @@ public class QualityIssueMapper {
         this.jdbc = jdbc;
     }
 
-    /** @return true when a new issue row was inserted (an existing one was refreshed). */
-    public boolean upsert(long ruleId, UUID ciId, String level, String dimension,
-                          Map<String, Object> detail) {
+    /** Result of an upsert: the row id plus whether this run created it. */
+    public record Upsert(UUID id, boolean inserted) {
+    }
+
+    /** @return the issue row and whether it was inserted by this call. */
+    public Upsert upsert(long ruleId, UUID ciId, String level, String dimension,
+                         Map<String, Object> detail) {
         MapSqlParameterSource params = new MapSqlParameterSource()
                 .addValue("id", UUID.randomUUID().toString())
                 .addValue("ruleId", ruleId)
@@ -73,7 +77,7 @@ public class QualityIssueMapper {
                 .addValue("level", level)
                 .addValue("dimension", dimension)
                 .addValue("detail", writeJson(detail));
-        Boolean inserted = jdbc.queryForObject("""
+        return jdbc.queryForObject("""
                 INSERT INTO quality_issue (id, rule_id, ci_id, level, dimension, detail)
                 VALUES (CAST(:id AS uuid), :ruleId, CAST(:ciId AS uuid), :level, :dimension,
                         CAST(:detail AS jsonb))
@@ -86,9 +90,22 @@ public class QualityIssueMapper {
                                      THEN 'ignored' ELSE 'open' END,
                        resolved_at = CASE WHEN quality_issue.status = 'ignored'
                                           THEN quality_issue.resolved_at ELSE NULL END
-                RETURNING (xmax = 0) AS inserted
-                """, params, Boolean.class);
-        return Boolean.TRUE.equals(inserted);
+                RETURNING id, (xmax = 0) AS inserted
+                """, params, (rs, rowNum) -> new Upsert(
+                UUID.fromString(rs.getString("id")), rs.getBoolean("inserted")));
+    }
+
+    public java.util.Optional<QualityIssueView> findById(UUID issueId) {
+        return jdbc.query(SELECT + " WHERE i.id = CAST(:id AS uuid)",
+                Map.of("id", issueId.toString()), ROW).stream().findFirst();
+    }
+
+    public int resolveById(UUID issueId) {
+        return jdbc.update("""
+                UPDATE quality_issue
+                   SET status = 'resolved', resolved_at = now()
+                 WHERE id = CAST(:id AS uuid) AND status = 'open'
+                """, Map.of("id", issueId.toString()));
     }
 
     public int resolve(long ruleId, UUID ciId) {
