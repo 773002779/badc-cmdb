@@ -8,6 +8,7 @@ BEGIN;
 
 DELETE FROM relation WHERE src_id IN (SELECT id FROM ci WHERE unique_key LIKE 'demo:%')
     OR dst_id IN (SELECT id FROM ci WHERE unique_key LIKE 'demo:%');
+DELETE FROM quality_issue WHERE ci_id IN (SELECT id FROM ci WHERE unique_key LIKE 'demo:%');
 DELETE FROM ci_attr_version WHERE ci_id IN (SELECT id FROM ci WHERE unique_key LIKE 'demo:%');
 DELETE FROM ci_history      WHERE ci_id IN (SELECT id FROM ci WHERE unique_key LIKE 'demo:%');
 DELETE FROM ci_tag          WHERE ci_id IN (SELECT id FROM ci WHERE unique_key LIKE 'demo:%');
@@ -26,12 +27,18 @@ SELECT gen_random_uuid(), t.id, v.name, v.uk, v.status, v.env, v.q, 0.98, v.src,
      '{}', 110, 35),
     ('system', '支付中心', 'demo:sys:payment', 'in_use', 'prod', 92, 'manual',
      '{}', 100, 120),
+    ('module', '订单核心模块', 'demo:mod:order-core', 'in_use', 'prod', 90, 'manual',
+     '{"owner":"李四"}', 95, 30),
+    ('application', '订单应用', 'demo:app:order', 'in_use', 'prod', 92, 'manual',
+     '{"app_code":"order-app","owner":"李四","language":"java"}', 92, 20),
     ('service', '订单服务', 'demo:svc:order', 'in_use', 'prod', 95, 'manual',
      '{"service_code":"order-service","owner":"李四","sla_level":"99.95"}', 90, 12),
     ('service', '支付服务', 'demo:svc:payment', 'in_use', 'prod', 93, 'manual',
      '{"service_code":"payment-service","owner":"王五","sla_level":"99.99"}', 88, 26),
     ('service', '库存服务', 'demo:svc:inventory', 'in_use', 'prod', 90, 'manual',
      '{"service_code":"inventory-service","owner":"赵六","sla_level":"99.9"}', 80, 55),
+    ('service', '报表服务', 'demo:svc:report', 'in_use', 'prod', 86, 'manual',
+     '{"service_code":"report-service","owner":"孙七","sla_level":"99.9"}', 84, 50),
 
     ('load_balancer', '订单入口 ELB', 'demo:lb:order', 'in_use', 'prod', 91, 'cloud_api',
      '{"lb_id":"lb-order-01","vip":"49.0.1.10","listeners":[{"protocol":"HTTPS","port":443}]}',
@@ -149,6 +156,9 @@ SELECT gen_random_uuid(), rt.id, src.id, dst.id, 'demo', 0.99, '{}'::jsonb, 'dem
   FROM (VALUES
     ('CONTAINS', 'demo:bl:ecommerce', 'demo:sys:order'),
     ('CONTAINS', 'demo:bl:ecommerce', 'demo:sys:payment'),
+    ('CONTAINS', 'demo:sys:order', 'demo:mod:order-core'),
+    ('CONTAINS', 'demo:mod:order-core', 'demo:app:order'),
+    ('CONTAINS', 'demo:app:order', 'demo:svc:order'),
     ('CONTAINS', 'demo:sys:order', 'demo:svc:order'),
     ('CONTAINS', 'demo:sys:order', 'demo:svc:inventory'),
     ('CONTAINS', 'demo:sys:payment', 'demo:svc:payment'),

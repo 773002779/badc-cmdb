@@ -26,6 +26,8 @@ class ModuleDependenciesTest {
     private static final String CORE = "com.acme.cmdb.core..";
     private static final String GRAPH = "com.acme.cmdb.graph..";
     private static final String DISCOVERY = "com.acme.cmdb.discovery..";
+    private static final String SERVICE_VIEW = "com.acme.cmdb.serviceview..";
+    private static final String QUALITY = "com.acme.cmdb.quality..";
     private static final String API = "com.acme.cmdb.api..";
     private static final String SECURITY = "com.acme.cmdb.security..";
 
@@ -49,6 +51,10 @@ class ModuleDependenciesTest {
                 "com.acme.cmdb.core.domain",
                 "com.acme.cmdb.core.app",
                 "com.acme.cmdb.core.infra",
+                "com.acme.cmdb.serviceview.app",
+                "com.acme.cmdb.quality.domain",
+                "com.acme.cmdb.quality.app",
+                "com.acme.cmdb.quality.infra",
                 "com.acme.cmdb.api",
                 "com.acme.cmdb.api.dto",
                 "com.acme.cmdb.test");
@@ -77,6 +83,18 @@ class ModuleDependenciesTest {
     @Test
     void discovery_depends_only_on_core_model_and_common() {
         assertNoDependencyOn(new String[]{DISCOVERY}, GRAPH, API, SECURITY, ROOT);
+    }
+
+    @Test
+    void service_view_depends_only_on_core_and_common() {
+        assertNoDependencyOn(new String[]{SERVICE_VIEW}, MODEL, GRAPH, DISCOVERY, API,
+                SECURITY, ROOT);
+    }
+
+    @Test
+    void quality_depends_only_on_core_and_common() {
+        assertNoDependencyOn(new String[]{QUALITY}, MODEL, GRAPH, DISCOVERY, SERVICE_VIEW, API,
+                SECURITY, ROOT);
     }
 
     @Test

@@ -33,6 +33,14 @@
     </dependency>
     <dependency>
       <groupId>com.acme</groupId>
+      <artifactId>cmdb-service-view</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>com.acme</groupId>
+      <artifactId>cmdb-quality</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>com.acme</groupId>
       <artifactId>cmdb-security</artifactId>
     </dependency>
     <dependency>

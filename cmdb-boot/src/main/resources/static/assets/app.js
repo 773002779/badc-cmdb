@@ -370,11 +370,13 @@ const NAV = [
   { group: '工作台', items: [
     { key: 'overview', label: '总览', icon: 'overview', perm: 'dashboard:read' },
     { key: 'cis', label: '配置项', icon: 'server', perm: 'ci:read' },
+    { key: 'services', label: '服务目录', icon: 'layers', perm: 'svc:read' },
   ] },
   { group: '关系视图', items: [
     { key: 'topology', label: '拓扑', icon: 'topology', perm: 'ci:read' },
   ] },
   { group: '治理', items: [
+    { key: 'quality', label: '质量看板', icon: 'check-circle', perm: 'quality:read' },
     { key: 'models', label: '模型管理', icon: 'layers', perm: 'model:read' },
     { key: 'discovery', label: '云采集', icon: 'cloud', perm: 'discovery:read' },
   ] },
@@ -387,6 +389,8 @@ const NAV = [
 const TITLES = {
   overview: ['总览', '配置数据的整体健康度与最近变更'],
   cis: ['配置项', '检索、查看与维护 CI 资产'],
+  services: ['服务目录', '业务线、系统、应用与服务的分层视图'],
+  quality: ['质量看板', '规则命中、质量评分与闭环情况'],
   topology: ['关系拓扑', '从任意 CI 出发探索依赖与影响范围'],
   models: ['模型管理', 'CI 类型、属性与关系类型的元模型'],
   discovery: ['云采集', '云账号、采集任务与运行记录'],
@@ -535,6 +539,11 @@ async function route() {
         else { setHeading('cis'); await viewCis(page, query); }
         break;
       case 'topology': setHeading('topology'); await viewTopology(page, query); break;
+      case 'services':
+        if (parts[1]) { setHeading('services', { title: '服务蓝图', subtitle: '分层归属、运行资源与完整度缺口' }); await viewServiceDetail(page, parts[1]); }
+        else { setHeading('services'); await viewServices(page, query); }
+        break;
+      case 'quality': setHeading('quality'); await viewQuality(page, query); break;
       case 'models': setHeading('models'); await viewModels(page); break;
       case 'discovery': setHeading('discovery'); await viewDiscovery(page); break;
       case 'audit': setHeading('audit'); await viewAudit(page); break;
@@ -1535,6 +1544,471 @@ async function viewModels(page) {
         </div>
         <div class="modal-foot"><div class="spacer"></div><button class="btn" data-close>关闭</button></div>`,
         { wide: true });
+    } catch (e) { toast(e.message, 'err'); }
+  }));
+}
+
+/* ------------------------------------------------------------------ */
+/* Service catalogue (M2-4)                                            */
+/* ------------------------------------------------------------------ */
+
+async function viewServices(page, query) {
+  const q = query?.get('q') || '';
+  const env = query?.get('env') || '';
+  const incomplete = query?.get('incomplete') === '1';
+  page.innerHTML = loadingState('加载服务目录');
+  let data;
+  try {
+    data = await api('/services', {
+      query: { q, env, incomplete_only: incomplete, page_size: 50 },
+    });
+  } catch (e) {
+    page.innerHTML = `<div class="card card-pad">${emptyState('服务目录加载失败', e.message, 'alert-circle')}</div>`;
+    return;
+  }
+  const services = data.items || [];
+
+  page.innerHTML = `
+    <div class="page-head">
+      <div><h2>服务目录</h2><p>业务线 / 系统 / 应用 / 服务，按完整度暴露资料缺口</p></div>
+      <div class="actions">
+        <button class="btn" id="svc-refresh">${ic('refresh', 16)} 刷新</button>
+      </div>
+    </div>
+    <div class="toolbar">
+      <div class="search-field">${ic('search', 16)}
+        <input id="svc-q" placeholder="服务名称 / 编码" value="${esc(q)}">
+      </div>
+      <select id="svc-env">
+        <option value="">全部环境</option>
+        ${['prod', 'staging', 'test', 'dev'].map((value) =>
+          `<option value="${value}" ${env === value ? 'selected' : ''}>${value}</option>`).join('')}
+      </select>
+      <label class="inline" style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)">
+        <input type="checkbox" id="svc-incomplete" ${incomplete ? 'checked' : ''}> 仅看有缺口
+      </label>
+      <div class="spacer"></div>
+      <span class="muted">共 ${services.length} 个服务</span>
+    </div>
+    ${services.length
+      ? `<div class="service-grid">${services.map(serviceCardHtml).join('')}</div>`
+      : `<div class="card card-pad">${emptyState('没有匹配的服务', incomplete ? '当前筛选下所有服务资料完整。' : '创建 service 类型 CI 后即可在这里查看蓝图。', 'layers')}</div>`}
+  `;
+
+  const apply = () => {
+    const params = new URLSearchParams();
+    const keyword = page.querySelector('#svc-q').value.trim();
+    const selectedEnv = page.querySelector('#svc-env').value;
+    if (keyword) params.set('q', keyword);
+    if (selectedEnv) params.set('env', selectedEnv);
+    if (page.querySelector('#svc-incomplete').checked) params.set('incomplete', '1');
+    location.hash = `#/services${params.toString() ? '?' + params.toString() : ''}`;
+  };
+  page.querySelector('#svc-refresh').addEventListener('click', () => route());
+  page.querySelector('#svc-q').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') apply();
+  });
+  page.querySelector('#svc-env').addEventListener('change', apply);
+  page.querySelector('#svc-incomplete').addEventListener('change', apply);
+  page.querySelectorAll('[data-service]').forEach((card) => {
+    const open = () => { location.hash = `#/services/${card.dataset.service}`; };
+    card.addEventListener('click', open);
+    card.addEventListener('keydown', (event) => { if (event.key === 'Enter') open(); });
+  });
+}
+
+function serviceCardHtml(service) {
+  const gaps = service.gaps || [];
+  const warn = service.completeness < 80;
+  return `<section class="card service-card" tabindex="0" data-service="${esc(service.id)}">
+    <div class="service-head">
+      <div style="min-width:0">
+        <div class="service-name">${esc(service.name)}</div>
+        <div class="service-code">${esc(service.code || '—')}</div>
+      </div>
+      ${statusBadge(service.status)}
+    </div>
+    <div class="account-meta">
+      ${service.env ? `<span class="chip">${esc(service.env)}</span>` : ''}
+      ${service.system_name
+        ? `<span class="chip">${ic('layers', 11)} ${esc(service.system_name)}</span>`
+        : '<span class="badge amber">未归属系统</span>'}
+      ${service.owner ? `<span class="chip">${ic('user', 11)} ${esc(service.owner)}</span>` : ''}
+      ${service.sla_level ? `<span class="chip">SLA ${esc(service.sla_level)}</span>` : ''}
+    </div>
+    <div class="service-score">
+      <span class="score-num ${warn ? 'warn' : ''}">${fmtInt(service.completeness)}</span>
+      <span class="score-track"><i class="score-fill ${warn ? 'warn' : ''}" style="width:${Math.max(3, service.completeness)}%"></i></span>
+      <span class="faint" style="font-size:11px">完整度</span>
+    </div>
+    ${gaps.length
+      ? `<div class="gap-list">${gaps.slice(0, 3).map((gap) => `<span class="badge amber">${esc(gap.label)}</span>`).join('')}${gaps.length > 3 ? `<span class="badge muted">+${gaps.length - 3}</span>` : ''}</div>`
+      : '<div class="gap-list"><span class="badge green">资料完整</span></div>'}
+    <div class="service-foot">
+      <span>${ic('server', 13)} ${fmtInt(service.resource_count)} 个资源</span>
+      <span>${ic('link', 13)} ${fmtInt(service.dependency_count)} 个依赖服务</span>
+      <span style="flex:1"></span>
+      <span class="faint">查看蓝图 ${ic('arrowRight', 13)}</span>
+    </div>
+  </section>`;
+}
+
+async function viewServiceDetail(page, id) {
+  page.innerHTML = loadingState('加载服务蓝图');
+  let detail;
+  let blueprint;
+  try {
+    [detail, blueprint] = await Promise.all([
+      api(`/services/${id}`),
+      api(`/services/${id}/blueprint`),
+    ]);
+  } catch (e) {
+    page.innerHTML = `<div class="card card-pad">${emptyState('无法加载服务', e.message, 'alert-circle')}</div>`;
+    return;
+  }
+  const card = detail.card || {};
+  const layer = (label, nodes) => `<div class="bp-layer"><h4>${esc(label)}</h4>
+    ${(nodes || []).length
+      ? nodes.map((node) => `<div class="bp-node">
+          <div class="n"><a href="#/cis/${esc(node.id)}">${esc(node.name)}</a></div>
+          <div class="t">${esc(node.type)} · ${esc(node.relation_type)}</div>
+        </div>`).join('')
+      : '<div class="bp-empty">无</div>'}
+  </div>`;
+
+  page.innerHTML = `
+    <div class="page-head">
+      <div>
+        <div class="faint" style="font-size:12px;margin-bottom:4px">
+          <a href="#/services">服务目录</a> / ${esc(card.name || '')}
+        </div>
+        <h2>${esc(card.name || '服务')} <span class="faint" style="font-size:13px">${esc(card.code || '')}</span></h2>
+        <p>${esc(card.system_name || '未归属系统')} · ${esc(card.env || '—')} · 负责人 ${esc(card.owner || '未填写')}</p>
+      </div>
+      <div class="actions">
+        ${can('svc:write') ? `<button class="btn btn-primary" id="svc-edit">${ic('edit', 16)} 编辑元数据</button>` : ''}
+        <button class="btn" id="svc-back">${ic('arrowLeft', 16)} 返回</button>
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="card card-pad">
+        <div class="card-head"><h3>资料完整度</h3></div>
+        <div class="service-score" style="margin-top:14px">
+          <span class="score-num ${blueprint.completeness < 80 ? 'warn' : ''}">${fmtInt(blueprint.completeness)}</span>
+          <span class="score-track"><i class="score-fill ${blueprint.completeness < 80 ? 'warn' : ''}" style="width:${Math.max(3, blueprint.completeness)}%"></i></span>
+        </div>
+        <div class="gap-list">
+          ${(blueprint.gaps || []).length
+            ? blueprint.gaps.map((gap) => `<span class="badge amber">${esc(gap.label)} −${gap.weight}</span>`).join('')
+            : '<span class="badge green">资料完整</span>'}
+        </div>
+      </div>
+      <div class="card card-pad">
+        <div class="card-head"><h3>关键信息</h3></div>
+        <div class="table-wrap"><table class="table">
+          <tbody>
+            <tr><td class="muted">服务编码</td><td class="mono">${esc(card.code || '—')}</td></tr>
+            <tr><td class="muted">状态</td><td>${statusBadge(card.status)}</td></tr>
+            <tr><td class="muted">环境</td><td>${esc(card.env || '—')}</td></tr>
+            <tr><td class="muted">负责人</td><td>${esc(card.owner || '未填写')}</td></tr>
+            <tr><td class="muted">SLA</td><td>${esc(card.sla_level || '未填写')}</td></tr>
+            <tr><td class="muted">运行资源</td><td>${fmtInt(card.resource_count)}</td></tr>
+          </tbody>
+        </table></div>
+      </div>
+    </div>
+    <div class="card card-pad" style="margin-top:16px">
+      <div class="card-head"><h3>服务蓝图</h3>
+        <p class="muted" style="font-size:12px">黄色是缺失项；节点可跳转到 CI 详情</p>
+      </div>
+      <div class="bp-grid">
+        ${layer('业务线', blueprint.lines)}
+        ${layer('系统', blueprint.systems)}
+        ${layer('模块', blueprint.modules)}
+        ${layer('应用', blueprint.applications)}
+        ${layer('运行资源', blueprint.resources)}
+        ${layer('依赖服务', blueprint.dependencies)}
+        ${layer('调用方', blueprint.callers)}
+      </div>
+    </div>
+  `;
+
+  page.querySelector('#svc-back').addEventListener('click', () => { location.hash = '#/services'; });
+  const editButton = page.querySelector('#svc-edit');
+  if (editButton) {
+    editButton.addEventListener('click', () => openServiceEditor(detail));
+  }
+}
+
+function openServiceEditor(detail) {
+  const card = detail.card;
+  const attrs = detail.attrs || {};
+  const modal = openModal(`
+    <div class="modal-head">
+      <div><h3>编辑服务元数据</h3><p>走统一写入通道，保留历史与审计。</p></div>
+      <button class="icon-btn" data-close>${ic('x', 18)}</button>
+    </div>
+    <div class="modal-body">
+      <div class="field"><label>服务名称<span class="req">*</span></label>
+        <input id="svc-edit-name" value="${esc(card.name || '')}"></div>
+      <div class="form-grid">
+        <div class="field"><label>服务编码<span class="req">*</span></label>
+          <input id="svc-edit-code" value="${esc(attrs.service_code || card.code || '')}"></div>
+        <div class="field"><label>负责人<span class="req">*</span></label>
+          <input id="svc-edit-owner" value="${esc(attrs.owner || card.owner || '')}"></div>
+        <div class="field"><label>SLA 等级</label>
+          <select id="svc-edit-sla">
+            <option value="">未填写</option>
+            ${['99.9', '99.95', '99.99'].map((value) =>
+              `<option value="${value}" ${card.sla_level === value ? 'selected' : ''}>${value}</option>`).join('')}
+          </select></div>
+        <div class="field"><label>环境</label>
+          <select id="svc-edit-env">
+            ${['', 'prod', 'staging', 'test', 'dev'].map((value) =>
+              `<option value="${value}" ${(card.env || '') === value ? 'selected' : ''}>${value || '未指定'}</option>`).join('')}
+          </select></div>
+      </div>
+      <p class="faint" style="font-size:11.5px">版本 ${esc(detail.version)} · 服务编码需以字母开头</p>
+    </div>
+    <div class="modal-foot">
+      <div class="spacer"></div>
+      <button class="btn" data-close>取消</button>
+      <button class="btn btn-primary" id="svc-edit-save">保存</button>
+    </div>`);
+
+  const save = modal.querySelector('#svc-edit-save');
+  save.addEventListener('click', async () => {
+    const name = modal.querySelector('#svc-edit-name').value.trim();
+    const code = modal.querySelector('#svc-edit-code').value.trim();
+    const owner = modal.querySelector('#svc-edit-owner').value.trim();
+    const sla = modal.querySelector('#svc-edit-sla').value;
+    const env = modal.querySelector('#svc-edit-env').value;
+    if (!name || !code || !owner) {
+      toast('名称、服务编码和负责人为必填项', 'err');
+      return;
+    }
+    save.disabled = true;
+    save.innerHTML = '<span class="spinner"></span> 保存中';
+    try {
+      await api(`/services/${card.id}`, {
+        method: 'PUT',
+        body: {
+          name,
+          attrs: { service_code: code, owner, sla_level: sla || null },
+          env: env || null,
+          expected_version: detail.version,
+        },
+      });
+      closeModal();
+      toast('服务元数据已更新', 'ok');
+      await route();
+    } catch (e) {
+      toast(e.message, 'err');
+      save.disabled = false;
+      save.textContent = '保存';
+    }
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Quality board (M2-2)                                                */
+/* ------------------------------------------------------------------ */
+
+const QUALITY_LEVELS = {
+  blocker: ['阻断', 'red'], major: ['严重', 'amber'], warn: ['警告', 'blue'],
+  info: ['提示', 'muted'],
+};
+const QUALITY_DIMENSIONS = {
+  completeness: '完整性', accuracy: '准确性', consistency: '一致性',
+  uniqueness: '唯一性', timeliness: '时效性', validity: '有效性',
+};
+
+function qualityLevelBadge(level) {
+  const [label, tone] = QUALITY_LEVELS[level] || [level || '—', 'muted'];
+  return `<span class="badge ${tone}">${label}</span>`;
+}
+
+async function viewQuality(page, query) {
+  const status = query?.get('status') || 'open';
+  const level = query?.get('level') || '';
+  const dimension = query?.get('dimension') || '';
+  page.innerHTML = loadingState('加载质量看板');
+  let dashboard;
+  let issues;
+  try {
+    [dashboard, issues] = await Promise.all([
+      api('/quality/dashboard'),
+      api('/quality/issues', { query: { status, level, dimension, limit: 50 } }),
+    ]);
+  } catch (e) {
+    page.innerHTML = `<div class="card card-pad">${emptyState('质量看板加载失败', e.message, 'alert-circle')}</div>`;
+    return;
+  }
+  const byLevel = dashboard.open_by_level || {};
+  const byDimension = dashboard.open_by_dimension || {};
+  const trend = dashboard.trend || [];
+  const lastRun = (dashboard.recent_runs || [])[0];
+
+  const levelChips = ['blocker', 'major', 'warn', 'info']
+    .filter((key) => byLevel[key])
+    .map((key) => `${qualityLevelBadge(key)}<span class="chip">${fmtInt(byLevel[key])}</span>`)
+    .join(' ') || '<span class="faint">暂无未关闭问题</span>';
+  const dimensionChips = Object.entries(byDimension)
+    .map(([key, count]) =>
+      `<span class="chip">${esc(QUALITY_DIMENSIONS[key] || key)} ${fmtInt(count)}</span>`).join(' ')
+    || '<span class="faint">—</span>';
+  const trendBars = trend.length
+    ? trend.map((point) => `<div class="trend-col" title="${esc(point.day)} · ${point.score} 分">
+        <i style="height:${Math.max(6, Math.round(point.score * 0.64))}px"></i>
+        <span>${esc(String(point.day).slice(5))}</span></div>`).join('')
+    : '<div class="faint" style="font-size:12px">还没有快照，先运行一次检查。</div>';
+  const topRules = (dashboard.top_rules || []).map((rule) => `<tr>
+      <td><div class="primary-cell">${esc(rule.name)}</div>
+        <div class="sub mono">${esc(rule.code)}</div></td>
+      <td class="muted">${esc(QUALITY_DIMENSIONS[rule.dimension] || rule.dimension)}</td>
+      <td>${qualityLevelBadge(rule.level)}</td>
+      <td><strong>${fmtInt(rule.open)}</strong></td>
+    </tr>`).join('');
+
+  page.innerHTML = `
+    <div class="page-head">
+      <div><h2>质量看板</h2>
+        <p>${lastRun
+          ? `最近一次检查 ${relTime(lastRun.finished_at || lastRun.started_at)} · 评估 ${fmtInt(lastRun.evaluated)} 个 CI`
+          : '还没有运行过质量检查'}</p>
+      </div>
+      <div class="actions">
+        ${can('quality:write') ? `<button class="btn btn-primary" id="q-run">${ic('play', 15)} 立即检查</button>` : ''}
+        <button class="btn" id="q-refresh">${ic('refresh', 15)} 刷新</button>
+      </div>
+    </div>
+    <div class="kpi-grid">
+      <div class="card kpi">
+        <div class="kpi-top"><span class="kpi-label">平均质量分</span>
+          <span class="kpi-icon">${ic('check-circle', 17)}</span></div>
+        <div class="kpi-value">${fmtInt(dashboard.average_score)}</div>
+        <div class="kpi-foot">${fmtInt(dashboard.scored_cis)} / ${fmtInt(dashboard.total_cis)} 个 CI 已评分</div>
+      </div>
+      <div class="card kpi">
+        <div class="kpi-top"><span class="kpi-label">未关闭问题</span>
+          <span class="kpi-icon">${ic('alert-circle', 17)}</span></div>
+        <div class="kpi-value">${fmtInt(dashboard.open_issues)}</div>
+        <div class="kpi-foot">${fmtInt(byLevel.blocker || 0)} 阻断 · ${fmtInt(byLevel.major || 0)} 严重</div>
+      </div>
+      <div class="card kpi">
+        <div class="kpi-top"><span class="kpi-label">评分覆盖率</span>
+          <span class="kpi-icon">${ic('activity', 17)}</span></div>
+        <div class="kpi-value">${dashboard.coverage}%</div>
+        <div class="kpi-foot">时效性 ${dashboard.timeliness}% · 7 天内更新</div>
+      </div>
+      <div class="card kpi">
+        <div class="kpi-top"><span class="kpi-label">闭环率（30 天）</span>
+          <span class="kpi-icon">${ic('link', 17)}</span></div>
+        <div class="kpi-value">${dashboard.closure_rate}%</div>
+        <div class="kpi-foot">已解决 / 全部命中</div>
+      </div>
+    </div>
+    <div class="grid-2" style="margin-top:16px">
+      <div class="card card-pad">
+        <div class="card-head"><h3>问题分布</h3></div>
+        <div class="account-meta" style="margin-top:12px">${levelChips}</div>
+        <div class="account-meta" style="margin-top:8px">${dimensionChips}</div>
+      </div>
+      <div class="card card-pad">
+        <div class="card-head"><h3>质量趋势（14 天）</h3></div>
+        <div class="trend">${trendBars}</div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <div class="card-pad" style="padding-bottom:0"><div class="card-head"><h3>高频问题规则</h3></div></div>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>规则</th><th>维度</th><th>级别</th><th>未关闭</th></tr></thead>
+        <tbody>${topRules || '<tr><td colspan="4" class="faint">暂无命中规则</td></tr>'}</tbody>
+      </table></div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <div class="toolbar" style="margin:0;border-bottom:1px solid var(--border)">
+        <select id="q-status">
+          ${[['open', '未关闭'], ['resolved', '已解决'], ['ignored', '已忽略']].map(([value, label]) =>
+            `<option value="${value}" ${status === value ? 'selected' : ''}>${label}</option>`).join('')}
+        </select>
+        <select id="q-level">
+          <option value="">全部级别</option>
+          ${Object.entries(QUALITY_LEVELS).map(([value, meta]) =>
+            `<option value="${value}" ${level === value ? 'selected' : ''}>${meta[0]}</option>`).join('')}
+        </select>
+        <select id="q-dim">
+          <option value="">全部维度</option>
+          ${Object.entries(QUALITY_DIMENSIONS).map(([value, label]) =>
+            `<option value="${value}" ${dimension === value ? 'selected' : ''}>${label}</option>`).join('')}
+        </select>
+        <div class="spacer"></div>
+        <span class="muted">共 ${fmtInt(issues.total)} 条</span>
+      </div>
+      <div class="table-wrap"><table class="table">
+        <thead><tr><th>级别</th><th>规则 / 问题</th><th>CI</th><th>维度</th><th>最近发现</th><th></th></tr></thead>
+        <tbody>
+          ${(issues.items || []).length ? issues.items.map((issue) => `
+            <tr>
+              <td>${qualityLevelBadge(issue.level)}</td>
+              <td><div class="primary-cell">${esc(issue.rule_name)}</div>
+                <div class="sub">${esc(issue.message || '')}</div></td>
+              <td>${issue.ci_id
+                ? `<a href="#/cis/${esc(issue.ci_id)}">${esc(issue.ci_name || issue.ci_id.slice(0, 8))}</a>
+                   <div class="sub mono">${esc(issue.ci_type || '')}</div>`
+                : '<span class="faint">—</span>'}</td>
+              <td class="muted">${esc(QUALITY_DIMENSIONS[issue.dimension] || issue.dimension)}</td>
+              <td class="muted nowrap">${relTime(issue.last_seen_at)}</td>
+              <td class="nowrap">${status === 'open' && can('quality:write')
+                ? `<button class="btn btn-sm" data-ignore="${esc(issue.id)}">忽略</button>` : ''}</td>
+            </tr>`).join('')
+            : '<tr><td colspan="6" class="faint">当前筛选下没有问题</td></tr>'}
+        </tbody>
+      </table></div>
+    </div>`;
+
+  const applyFilters = () => {
+    const params = new URLSearchParams();
+    const nextStatus = page.querySelector('#q-status').value;
+    const nextLevel = page.querySelector('#q-level').value;
+    const nextDimension = page.querySelector('#q-dim').value;
+    if (nextStatus && nextStatus !== 'open') params.set('status', nextStatus);
+    if (nextLevel) params.set('level', nextLevel);
+    if (nextDimension) params.set('dimension', nextDimension);
+    location.hash = `#/quality${params.toString() ? '?' + params.toString() : ''}`;
+  };
+  ['#q-status', '#q-level', '#q-dim'].forEach((selector) =>
+    page.querySelector(selector).addEventListener('change', applyFilters));
+  page.querySelector('#q-refresh').addEventListener('click', () => route());
+
+  const runButton = page.querySelector('#q-run');
+  if (runButton) {
+    runButton.addEventListener('click', async () => {
+      runButton.disabled = true;
+      runButton.innerHTML = '<span class="spinner"></span> 检查中';
+      try {
+        const result = await api('/quality/run', {
+          method: 'POST', body: { scope: 'all', trigger: 'manual' },
+        });
+        toast(`评估 ${fmtInt(result.evaluated)} 个 CI，新增 ${fmtInt(result.opened)}，关闭 ${fmtInt(result.resolved)}`, 'ok', '质量检查完成');
+        await route();
+      } catch (e) {
+        toast(e.message, 'err');
+        runButton.disabled = false;
+        runButton.textContent = '立即检查';
+      }
+    });
+  }
+  page.querySelectorAll('[data-ignore]').forEach((button) => button.addEventListener('click', async () => {
+    if (!await confirmDialog({
+      title: '忽略质量问题',
+      message: '忽略后该问题不再计入评分，并在后续检查中保持忽略状态。',
+      confirmText: '忽略',
+    })) return;
+    try {
+      await api(`/quality/issues/${button.dataset.ignore}/ignore`, { method: 'POST' });
+      toast('已忽略该问题', 'ok');
+      await route();
     } catch (e) { toast(e.message, 'err'); }
   }));
 }

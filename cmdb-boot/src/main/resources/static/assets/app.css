@@ -575,3 +575,38 @@ table.table { width: 100%; border-collapse: collapse; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* ------------------------------------------------------------------ */
+/* Service catalogue (M2-4)                                            */
+/* ------------------------------------------------------------------ */
+
+.service-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
+.service-card { padding: 18px; cursor: pointer; transition: transform .16s ease, border-color .16s ease; }
+.service-card:hover { transform: translateY(-2px); border-color: color-mix(in srgb, var(--accent) 38%, var(--border)); }
+.service-card:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+.service-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.service-name { font-size: 14.5px; font-weight: 650; line-height: 1.35; }
+.service-code { font-family: var(--mono); font-size: 11.5px; color: var(--faint); margin-top: 3px; }
+.service-score { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
+.score-track { flex: 1; height: 6px; border-radius: 99px; background: var(--surface-3); overflow: hidden; }
+.score-fill { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--accent-2), var(--success)); }
+.score-fill.warn { background: linear-gradient(90deg, var(--warning), var(--danger)); }
+.score-num { font-weight: 700; font-size: 13px; font-variant-numeric: tabular-nums; }
+.score-num.warn { color: var(--warning); }
+.gap-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.service-foot { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; }
+.bp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; margin-top: 16px; }
+.bp-layer h4 { font-size: 11.5px; letter-spacing: .05em; color: var(--faint); margin: 0 0 8px; text-transform: uppercase; }
+.bp-node { border: 1px solid var(--border); border-radius: 9px; padding: 9px 11px; margin-bottom: 8px; background: var(--surface-2); }
+.bp-node .n { font-size: 12.5px; font-weight: 600; }
+.bp-node .t { font-size: 10.5px; color: var(--faint); font-family: var(--mono); margin-top: 2px; }
+.bp-empty { border: 1px dashed var(--border-strong); border-radius: 9px; padding: 10px; color: var(--faint); font-size: 11.5px; text-align: center; }
+@media (max-width: 620px) {
+  .service-grid { grid-template-columns: 1fr; }
+}
+
+/* Quality board (M2-2) */
+.trend { display: flex; align-items: flex-end; gap: 6px; height: 86px; margin-top: 14px; }
+.trend-col { flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 5px; min-width: 0; }
+.trend-col i { display: block; width: 100%; max-width: 26px; border-radius: 4px 4px 0 0; background: linear-gradient(180deg, var(--accent-2), color-mix(in srgb, var(--accent-2) 35%, transparent)); }
+.trend-col span { font-size: 9.5px; color: var(--faint); white-space: nowrap; }

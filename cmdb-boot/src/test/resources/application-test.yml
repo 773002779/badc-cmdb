@@ -16,3 +16,6 @@ cmdb:
     # Unit/integration tests without a Neo4j server must not poll the outbox.
     projection:
       enabled: false
+  quality:
+    # Tests trigger runs explicitly; no background pass during the suite.
+    enabled: false

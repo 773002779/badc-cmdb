@@ -25,6 +25,8 @@
     <module>cmdb-core</module>
     <module>cmdb-graph</module>
     <module>cmdb-discovery</module>
+    <module>cmdb-service-view</module>
+    <module>cmdb-quality</module>
     <module>cmdb-openapi</module>
     <module>cmdb-security</module>
     <module>cmdb-test-support</module>
@@ -87,6 +89,16 @@
       <dependency>
         <groupId>com.acme</groupId>
         <artifactId>cmdb-discovery</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.acme</groupId>
+        <artifactId>cmdb-service-view</artifactId>
+        <version>${project.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.acme</groupId>
+        <artifactId>cmdb-quality</artifactId>
         <version>${project.version}</version>
       </dependency>
       <dependency>

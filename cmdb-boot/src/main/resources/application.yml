@@ -48,6 +48,12 @@ cmdb:
       batch-size: ${CMDB_GRAPH_PROJECTION_BATCH_SIZE:200}
       max-batches-per-tick: ${CMDB_GRAPH_PROJECTION_MAX_BATCHES:10}
       max-retries: ${CMDB_GRAPH_PROJECTION_MAX_RETRIES:20}
+  quality:
+    # Daily full rule pass (issues are upserted per rule+CI).
+    enabled: ${CMDB_QUALITY_ENABLED:true}
+    cron: ${CMDB_QUALITY_CRON:0 15 3 * * *}
+    # Safety cap for one pass; narrow the scope or raise it on large estates.
+    max-cis: ${CMDB_QUALITY_MAX_CIS:20000}
 
 management:
   endpoints:

@@ -99,6 +99,21 @@ public class ReconcileConflictMapper {
         return count == null ? 0 : count;
     }
 
+    /** Open conflicts grouped by CI for one quality-engine pass. */
+    public Map<UUID, Integer> openCounts() {
+        return jdbc.query("""
+                SELECT ci_id, count(*) AS open_count
+                  FROM reconcile_conflict WHERE status = 'open'
+                 GROUP BY ci_id
+                """, rs -> {
+            Map<UUID, Integer> counts = new java.util.HashMap<>();
+            while (rs.next()) {
+                counts.put(CiMapper.readUuid(rs, "ci_id"), rs.getInt("open_count"));
+            }
+            return counts;
+        });
+    }
+
     private static List<Candidate> readCandidates(String json) {
         if (json == null || json.isBlank()) {
             return List.of();

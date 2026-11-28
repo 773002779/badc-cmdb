@@ -1,5 +1,6 @@
 package com.acme.cmdb.core.infra;
 
+import com.acme.cmdb.core.app.CiQualityStats;
 import com.acme.cmdb.core.domain.Ci;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -270,6 +271,38 @@ public class CiMapper {
                    AND version = :expectedVersion
                    AND deleted_at IS NULL
                 """, params);
+    }
+
+    /**
+     * Derived quality score write. It deliberately does not bump the version or
+     * emit outbox/history: the score is recomputed metadata owned by the
+     * quality engine, not a CI change.
+     */
+    public int updateQualityScore(UUID id, int score) {
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("id", id.toString())
+                .addValue("score", score);
+        return jdbc.update("""
+                UPDATE ci SET quality_score = :score
+                 WHERE id = CAST(:id AS uuid) AND deleted_at IS NULL
+                   AND (quality_score IS NULL OR quality_score <> :score)
+                """, params);
+    }
+
+    /** Aggregate quality inputs of all live CIs (dashboard/coverage). */
+    public CiQualityStats qualityStats() {
+        return jdbc.query("""
+                SELECT count(*)                                     AS total,
+                       count(quality_score)                         AS scored,
+                       coalesce(avg(quality_score), 0)              AS avg_score,
+                       count(*) FILTER (WHERE updated_at >= now() - interval '7 days')
+                                                                    AS fresh
+                  FROM ci WHERE deleted_at IS NULL
+                """, rs -> {
+            rs.next();
+            return new CiQualityStats(rs.getInt("total"), rs.getInt("scored"),
+                    rs.getDouble("avg_score"), rs.getInt("fresh"));
+        });
     }
 
     // ------------------------------------------------------------------
