@@ -153,7 +153,113 @@ class QualityApiTest extends PostgresTestBase {
                 assertThat(((Map<?, ?>) row).get("code")).isEqualTo("qtest_instance_prefix"));
     }
 
+    @Test
+    void accuracy_sampling_freezes_values_and_derives_the_verdict() {
+        ResponseEntity<Map> generated = rest.postForEntity(
+                "/api/v1/quality/samples/generate",
+                json(Map.of("period", "2099-01", "per_type", 1000)), Map.class);
+        assertThat(generated.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(((Number) generated.getBody().get("generated")).intValue())
+                .isGreaterThanOrEqualTo(2);
+
+        // Re-running the same period samples nothing new.
+        ResponseEntity<Map> again = rest.postForEntity("/api/v1/quality/samples/generate",
+                json(Map.of("period", "2099-01", "per_type", 1000)), Map.class);
+        assertThat(((Number) again.getBody().get("generated")).intValue()).isZero();
+
+        List<Map<String, Object>> samples = samples("2099-01");
+        assertThat(samples).isNotEmpty();
+        Map<String, Object> sample = samples.stream()
+                .filter(row -> row.get("system_value") != null).findFirst().orElseThrow();
+        String sampleId = String.valueOf(sample.get("id"));
+
+        ResponseEntity<Map> correct = rest.exchange("/api/v1/quality/samples/" + sampleId,
+                HttpMethod.PUT, json(Map.of("actual_value", sample.get("system_value"),
+                        "note", "与源系统一致")), Map.class);
+        assertThat(correct.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(correct.getBody().get("verified")).isEqualTo(true);
+        assertThat(correct.getBody().get("status")).isEqualTo("correct");
+
+        Map<String, Object> other = samples.stream()
+                .filter(row -> row.get("system_value") != null)
+                .filter(row -> !sampleId.equals(String.valueOf(row.get("id"))))
+                .findFirst().orElseThrow();
+        ResponseEntity<Map> wrong = rest.exchange(
+                "/api/v1/quality/samples/" + other.get("id"), HttpMethod.PUT,
+                json(Map.of("actual_value", "definitely-not-the-value")), Map.class);
+        assertThat(wrong.getBody().get("verified")).isEqualTo(false);
+        assertThat(wrong.getBody().get("status")).isEqualTo("incorrect");
+
+        ResponseEntity<Map> accuracy = rest.getForEntity(
+                "/api/v1/quality/accuracy?period=2099-01", Map.class);
+        assertThat(((Number) accuracy.getBody().get("checked")).intValue()).isEqualTo(2);
+        assertThat(((Number) accuracy.getBody().get("correct")).intValue()).isEqualTo(1);
+        assertThat(((Number) accuracy.getBody().get("rate")).doubleValue()).isEqualTo(50.0);
+        assertThat((List<?>) accuracy.getBody().get("by_type")).isNotEmpty();
+
+        // A verified sample is frozen.
+        ResponseEntity<Map> frozen = rest.exchange("/api/v1/quality/samples/" + sampleId,
+                HttpMethod.PUT, json(Map.of("actual_value", "x")), Map.class);
+        assertThat(frozen.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    }
+
     // ------------------------------------------------------------------
+
+    @Test
+    void daily_reports_are_frozen_exportable_and_subscribable() {
+        ResponseEntity<Map> subscription = rest.postForEntity(
+                "/api/v1/quality/report-subscriptions", json(Map.of(
+                        "name", "qtest:治理组",
+                        "period_type", "daily",
+                        "recipients", "qa@example.com")), Map.class);
+        assertThat(subscription.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(subscription.getBody().get("enabled")).isEqualTo(true);
+
+        ResponseEntity<Map> generated = rest.postForEntity("/api/v1/quality/reports/generate",
+                json(Map.of("period_type", "daily", "date", "2099-01-15")), Map.class);
+        assertThat(generated.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(generated.getBody().get("period_start")).isEqualTo("2099-01-15");
+        Map<String, Object> payload = (Map<String, Object>) generated.getBody().get("payload");
+        assertThat(payload).containsKeys("average_score", "open_issues", "accuracy",
+                "governance", "top_rules");
+        long reportId = ((Number) generated.getBody().get("id")).longValue();
+
+        // Regenerating the same period replaces the frozen payload, same row.
+        ResponseEntity<Map> again = rest.postForEntity("/api/v1/quality/reports/generate",
+                json(Map.of("period_type", "daily", "date", "2099-01-15")), Map.class);
+        assertThat(((Number) again.getBody().get("id")).longValue()).isEqualTo(reportId);
+
+        ResponseEntity<List> reports = rest.getForEntity(
+                "/api/v1/quality/reports?period_type=daily", List.class);
+        assertThat(reports.getBody()).anySatisfy(row ->
+                assertThat(((Map<?, ?>) row).get("period_start")).isEqualTo("2099-01-15"));
+
+        ResponseEntity<String> csv = rest.getForEntity(
+                "/api/v1/quality/reports/" + reportId + "/export", String.class);
+        assertThat(csv.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(csv.getHeaders().getContentType().toString()).contains("text/csv");
+        assertThat(csv.getBody()).contains("report,period_type,daily")
+                .contains("accuracy.rate").contains("governance.open");
+
+        // No mail host is configured in tests: the delivery is recorded as skipped,
+        // never silently dropped.
+        Integer skipped = jdbc.queryForObject("SELECT count(*) FROM quality_report_delivery "
+                + "WHERE report_id = ? AND status = 'skipped'", Integer.class, reportId);
+        assertThat(skipped).isEqualTo(2);   // two generations
+
+        ResponseEntity<List> subscriptions = rest.getForEntity(
+                "/api/v1/quality/report-subscriptions", List.class);
+        assertThat(subscriptions.getBody()).anySatisfy(row ->
+                assertThat(((Map<?, ?>) row).get("name")).isEqualTo("qtest:治理组"));
+    }
+
+    // ------------------------------------------------------------------
+
+    private List<Map<String, Object>> samples(String period) {
+        ResponseEntity<Map> page = rest.getForEntity("/api/v1/quality/samples?period=" + period
+                + "&limit=200", Map.class);
+        return (List<Map<String, Object>>) page.getBody().get("items");
+    }
 
     private List<Map<String, Object>> issues(String status) {
         ResponseEntity<Map> page = rest.getForEntity(
@@ -194,6 +300,9 @@ class QualityApiTest extends PostgresTestBase {
         jdbc.execute("DELETE FROM outbox_event WHERE aggregate_id IN "
                 + "(SELECT id::text FROM ci WHERE unique_key LIKE '" + PREFIX + "%')");
         jdbc.execute("DELETE FROM reconcile_conflict WHERE ci_id IN (" + scope + ")");
+        jdbc.execute("DELETE FROM quality_sample WHERE period = '2099-01'");
+        jdbc.execute("DELETE FROM quality_report WHERE period_start = '2099-01-15'");
+        jdbc.execute("DELETE FROM quality_report_subscription WHERE name LIKE 'qtest:%'");
         jdbc.execute("DELETE FROM quality_issue WHERE ci_id IN (" + scope + ")");
         jdbc.execute("DELETE FROM quality_run");
         jdbc.execute("DELETE FROM quality_score_snapshot");

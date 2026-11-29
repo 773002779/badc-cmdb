@@ -110,6 +110,25 @@ async function api(path, { method = 'GET', body, query } = {}) {
   return data;
 }
 
+async function downloadFile(path, filename) {
+  const headers = { Accept: '*/*' };
+  if (state.token) headers.Authorization = `Bearer ${state.token}`;
+  const response = await fetch(API + path, { headers });
+  if (!response.ok) {
+    toast(`导出失败 (HTTP ${response.status})`, 'err');
+    return;
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
 function toast(message, type = 'info', title) {
   const node = document.createElement('div');
   node.className = `toast ${type}`;
@@ -1838,10 +1857,18 @@ async function viewQuality(page, query) {
   page.innerHTML = loadingState('加载质量看板');
   let dashboard;
   let issues;
+  let accuracy;
+  let samples;
+  let reports;
+  let subscriptions;
   try {
-    [dashboard, issues] = await Promise.all([
+    [dashboard, issues, accuracy, samples, reports, subscriptions] = await Promise.all([
       api('/quality/dashboard'),
       api('/quality/issues', { query: { status, level, dimension, limit: 50 } }),
+      api('/quality/accuracy'),
+      api('/quality/samples', { query: { status: 'pending', limit: 20 } }),
+      api('/quality/reports', { query: { limit: 6 } }),
+      api('/quality/report-subscriptions'),
     ]);
   } catch (e) {
     page.innerHTML = `<div class="card card-pad">${emptyState('质量看板加载失败', e.message, 'alert-circle')}</div>`;
@@ -1871,6 +1898,27 @@ async function viewQuality(page, query) {
       <td class="muted">${esc(QUALITY_DIMENSIONS[rule.dimension] || rule.dimension)}</td>
       <td>${qualityLevelBadge(rule.level)}</td>
       <td><strong>${fmtInt(rule.open)}</strong></td>
+    </tr>`).join('');
+
+  const sampleRows = (samples.items || []).map((sample) => `<tr>
+      <td>${sample.ci_id
+        ? `<a href="#/cis/${esc(sample.ci_id)}">${esc(sample.ci_name || sample.ci_id.slice(0, 8))}</a>
+           <div class="sub mono">${esc(sample.ci_type)}</div>`
+        : '<span class="faint">—</span>'}</td>
+      <td class="mono">${esc(sample.attr_code)}</td>
+      <td>${fmtValue(sample.system_value)}</td>
+      <td><span class="badge amber">待核验</span></td>
+      <td>${can('quality:write')
+        ? `<button class="btn btn-sm" data-sample="${sample.id}">核验</button>` : ''}</td>
+    </tr>`).join('');
+  const reportRows = (reports || []).map((report) => `<tr>
+      <td>${report.period_type === 'weekly'
+        ? '<span class="badge blue">周报</span>' : '<span class="badge muted">日报</span>'}</td>
+      <td class="nowrap">${esc(report.period_start)}${report.period_type === 'weekly'
+        ? ` ~ ${esc(report.period_end)}` : ''}</td>
+      <td class="muted nowrap">${relTime(report.generated_at)}</td>
+      <td class="nowrap"><button class="btn btn-sm" data-report="${report.id}"
+        data-report-name="quality-${esc(report.period_type)}-${esc(report.period_start)}.csv">导出</button></td>
     </tr>`).join('');
 
   page.innerHTML = `
@@ -1909,6 +1957,13 @@ async function viewQuality(page, query) {
           <span class="kpi-icon">${ic('link', 17)}</span></div>
         <div class="kpi-value">${dashboard.closure_rate}%</div>
         <div class="kpi-foot">已解决 / 全部命中</div>
+      </div>
+      <div class="card kpi">
+        <div class="kpi-top"><span class="kpi-label">抽检准确率</span>
+          <span class="kpi-icon">${ic('search', 17)}</span></div>
+        <div class="kpi-value">${accuracy.samples ? accuracy.rate + '%' : '—'}</div>
+        <div class="kpi-foot">已核验 ${fmtInt(accuracy.checked)} / ${fmtInt(accuracy.samples)}
+          · 完成度 ${accuracy.completion}%</div>
       </div>
     </div>
     <div class="grid-2" style="margin-top:16px">
@@ -1969,6 +2024,46 @@ async function viewQuality(page, query) {
             : '<tr><td colspan="6" class="faint">当前筛选下没有问题</td></tr>'}
         </tbody>
       </table></div>
+    </div>
+    <div class="grid-2" style="margin-top:16px">
+      <div class="card card-pad">
+        <div class="card-head"><h3>准确率抽检 · ${esc(accuracy.period)}</h3>
+          <div class="spacer"></div>
+          ${can('quality:write') ? `<button class="btn btn-sm" id="q-sample-gen">生成月度样本</button>` : ''}
+        </div>
+        <p class="faint" style="font-size:11.5px;margin:6px 0 12px">
+          每类按 95% 置信度抽 84 条；核验值由服务端与冻结的系统值比对，不能手工改数。
+        </p>
+        <div class="account-meta" style="margin-bottom:10px">
+          <span class="chip">样本 ${fmtInt(accuracy.samples)}</span>
+          <span class="chip">已核验 ${fmtInt(accuracy.checked)}</span>
+          <span class="chip">正确 ${fmtInt(accuracy.correct)}</span>
+        </div>
+        <div class="table-wrap" style="max-height:300px;overflow:auto"><table class="table">
+          <thead><tr><th>CI</th><th>属性</th><th>系统值</th><th>状态</th><th></th></tr></thead>
+          <tbody>${sampleRows || '<tr><td colspan="5" class="faint">当前周期没有待核验样本</td></tr>'}</tbody>
+        </table></div>
+      </div>
+      <div class="card card-pad">
+        <div class="card-head"><h3>质量报告</h3>
+          <div class="spacer"></div>
+          ${can('quality:write') ? `<button class="btn btn-sm" id="q-report-daily">生成日报</button>
+          <button class="btn btn-sm" id="q-report-weekly">生成周报</button>` : ''}
+        </div>
+        <p class="faint" style="font-size:11.5px;margin:6px 0 12px">
+          报告生成时冻结指标，可导出 CSV；订阅按日/周推送邮件（需配置 spring.mail.host）。
+        </p>
+        <div class="table-wrap"><table class="table">
+          <thead><tr><th>类型</th><th>期间</th><th>生成时间</th><th></th></tr></thead>
+          <tbody>${reportRows || '<tr><td colspan="4" class="faint">还没有生成过报告</td></tr>'}</tbody>
+        </table></div>
+        <div class="account-meta" style="margin-top:12px">
+          ${(subscriptions || []).length
+            ? subscriptions.map((sub) => `<span class="chip">${sub.period_type === 'weekly' ? '周报' : '日报'} · ${esc(sub.recipients)}</span>`).join(' ')
+            : '<span class="faint" style="font-size:11.5px">未配置订阅</span>'}
+          ${can('quality:write') ? `<button class="btn btn-sm" id="q-subscribe">新增订阅</button>` : ''}
+        </div>
+      </div>
     </div>`;
 
   const applyFilters = () => {
@@ -2028,6 +2123,143 @@ async function viewQuality(page, query) {
       await route();
     } catch (e) { toast(e.message, 'err'); }
   }));
+
+  const sampleGen = page.querySelector('#q-sample-gen');
+  if (sampleGen) {
+    sampleGen.addEventListener('click', async () => {
+      sampleGen.disabled = true;
+      try {
+        const result = await api('/quality/samples/generate', { method: 'POST', body: {} });
+        toast(`${result.period} 新增 ${fmtInt(result.generated)} 条抽检样本`, 'ok', '抽样完成');
+        await route();
+      } catch (e) {
+        toast(e.message, 'err');
+        sampleGen.disabled = false;
+      }
+    });
+  }
+  page.querySelectorAll('[data-sample]').forEach((button) => button.addEventListener('click', () => {
+    const sample = (samples.items || []).find((row) => row.id === Number(button.dataset.sample));
+    if (sample) openSampleVerify(sample);
+  }));
+
+  const generateReport = async (periodType) => {
+    try {
+      const report = await api('/quality/reports/generate', {
+        method: 'POST', body: { period_type: periodType },
+      });
+      toast(`${periodType === 'weekly' ? '周报' : '日报'} ${report.period_start} 已生成`, 'ok');
+      await route();
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  const dailyBtn = page.querySelector('#q-report-daily');
+  if (dailyBtn) dailyBtn.addEventListener('click', () => generateReport('daily'));
+  const weeklyBtn = page.querySelector('#q-report-weekly');
+  if (weeklyBtn) weeklyBtn.addEventListener('click', () => generateReport('weekly'));
+  page.querySelectorAll('[data-report]').forEach((button) => button.addEventListener('click', () =>
+    downloadFile(`/quality/reports/${button.dataset.report}/export`, button.dataset.reportName)));
+
+  const subscribeBtn = page.querySelector('#q-subscribe');
+  if (subscribeBtn) subscribeBtn.addEventListener('click', () => openSubscriptionModal());
+}
+
+function openSubscriptionModal() {
+  const modal = openModal(`
+    <div class="modal-head">
+      <div><h3>新增报告订阅</h3><p>报告生成后按订阅推送；未配置 SMTP 时记录为 skipped。</p></div>
+      <button class="icon-btn" data-close>${ic('x', 18)}</button>
+    </div>
+    <div class="modal-body">
+      <div class="field"><label>订阅名称<span class="req">*</span></label>
+        <input id="sub-name" placeholder="如：数据治理组"></div>
+      <div class="form-grid">
+        <div class="field"><label>报告类型</label>
+          <select id="sub-period">
+            <option value="daily">日报</option>
+            <option value="weekly">周报</option>
+          </select></div>
+        <div class="field"><label>收件人<span class="req">*</span></label>
+          <input id="sub-recipients" placeholder="a@example.com,b@example.com"></div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <div class="spacer"></div>
+      <button class="btn" data-close>取消</button>
+      <button class="btn btn-primary" id="sub-save">保存订阅</button>
+    </div>`);
+  const save = modal.querySelector('#sub-save');
+  save.addEventListener('click', async () => {
+    const name = modal.querySelector('#sub-name').value.trim();
+    const recipients = modal.querySelector('#sub-recipients').value.trim();
+    if (!name || !recipients) {
+      toast('请填写订阅名称与收件人', 'err');
+      return;
+    }
+    save.disabled = true;
+    try {
+      await api('/quality/report-subscriptions', {
+        method: 'POST',
+        body: { name, period_type: modal.querySelector('#sub-period').value, recipients },
+      });
+      closeModal();
+      toast('订阅已保存', 'ok');
+      await route();
+    } catch (e) {
+      toast(e.message, 'err');
+      save.disabled = false;
+    }
+  });
+}
+
+function openSampleVerify(sample) {
+  const original = sample.system_value;
+  const initial = original === null || original === undefined ? ''
+    : typeof original === 'object' ? JSON.stringify(original) : String(original);
+  const modal = openModal(`
+    <div class="modal-head">
+      <div><h3>核验抽检样本</h3>
+        <p>${esc(sample.ci_name || sample.ci_id)} · <span class="mono">${esc(sample.attr_code)}</span></p></div>
+      <button class="icon-btn" data-close>${ic('x', 18)}</button>
+    </div>
+    <div class="modal-body">
+      <div class="field"><label>系统值（冻结）</label>
+        <input value="${esc(initial)}" disabled></div>
+      <div class="field"><label>实际值<span class="req">*</span></label>
+        <input id="sample-actual" value="${esc(initial)}" placeholder="在源系统中核验到的值"></div>
+      <div class="field"><label>备注</label>
+        <input id="sample-note" placeholder="核验方式 / 数据来源"></div>
+      <p class="faint" style="font-size:11.5px">提交后由服务端比对，结论不可再修改。</p>
+    </div>
+    <div class="modal-foot">
+      <div class="spacer"></div>
+      <button class="btn" data-close>取消</button>
+      <button class="btn btn-primary" id="sample-submit">提交核验</button>
+    </div>`);
+  const submit = modal.querySelector('#sample-submit');
+  submit.addEventListener('click', async () => {
+    const raw = modal.querySelector('#sample-actual').value;
+    let actual = raw;
+    if (original === null || original === undefined) actual = raw === '' ? null : raw;
+    else if (typeof original === 'number') actual = Number(raw);
+    else if (typeof original === 'boolean') actual = raw === 'true';
+    else if (typeof original === 'object') {
+      try { actual = JSON.parse(raw); } catch { toast('对象值需为合法 JSON', 'err'); return; }
+    }
+    submit.disabled = true;
+    try {
+      const result = await api(`/quality/samples/${sample.id}`, {
+        method: 'PUT',
+        body: { actual_value: actual, note: modal.querySelector('#sample-note').value.trim() || null },
+      });
+      closeModal();
+      toast(result.verified ? '核验一致，计入准确率' : '核验不一致，已计入准确率分母',
+        result.verified ? 'ok' : 'info');
+      await route();
+    } catch (e) {
+      toast(e.message, 'err');
+      submit.disabled = false;
+    }
+  });
 }
 
 /* ------------------------------------------------------------------ */

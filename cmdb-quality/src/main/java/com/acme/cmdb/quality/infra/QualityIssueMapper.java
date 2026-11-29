@@ -201,6 +201,26 @@ public class QualityIssueMapper {
         });
     }
 
+    /** Issues first observed in {@code [from, to]} (inclusive dates). */
+    public int countOpened(java.time.LocalDate from, java.time.LocalDate to) {
+        Integer count = jdbc.queryForObject("""
+                SELECT count(*) FROM quality_issue
+                 WHERE first_seen_at >= CAST(:from AS date)
+                   AND first_seen_at < CAST(:to AS date) + interval '1 day'
+                """, Map.of("from", from, "to", to), Integer.class);
+        return count == null ? 0 : count;
+    }
+
+    /** Issues resolved in {@code [from, to]} (inclusive dates). */
+    public int countResolved(java.time.LocalDate from, java.time.LocalDate to) {
+        Integer count = jdbc.queryForObject("""
+                SELECT count(*) FROM quality_issue
+                 WHERE resolved_at >= CAST(:from AS date)
+                   AND resolved_at < CAST(:to AS date) + interval '1 day'
+                """, Map.of("from", from, "to", to), Integer.class);
+        return count == null ? 0 : count;
+    }
+
     private static String where(IssueFilter filter, MapSqlParameterSource params) {
         StringBuilder where = new StringBuilder(" WHERE i.status = :status");
         params.addValue("status", filter.status());
